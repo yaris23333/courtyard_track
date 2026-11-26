@@ -1,0 +1,185 @@
+"""底板 25000 × 16000 mm，内嵌一个 3500 × 2500 mm 的矩形，外加一个「槛」。
+
+- 天井：25000 × 16000，左下角在原点；
+- 管道间（原烟囱间）：3500 × 2500，左下角同样在原点，嵌在天井左下角内侧；
+- 槛：500 × 16000，左下角在 (16500, 0)，距天井右侧短边 8000–8500 mm；
+- 操控台：宽 13000（管道间右边界到 sill 左边界）× 高 2500，左下角 (3500, 0)，由 rect() 推导生成；
+
+一个脚本、两个 document：
+- board      → 2D 俯视平面（可导 DXF）
+- board_3d   → 3D 拉伸实体（可导 STEP/STL；DXF 会被拒绝，因为含实体）
+
+    cad run board_25000x16000.py          # 两个文档一起重建
+    cad model export <2d-id> board.dxf
+    cad model export <3d-id> board.step
+"""
+
+from enum import Enum
+
+import build123d as bd
+
+from cad import model
+
+from annotations import dimension_annotation
+from circulation import corridor_group, entry_group, outer_walls
+from resources import text, theme
+
+
+# ---------------------------------------------------------------- 布局小工具
+class Anchor(str, Enum):
+    """矩形定位锚点：用哪个角/边中点去对齐给定的坐标。
+
+    LT CT RT
+    LC CC RC
+    LB CB RB
+    """
+
+    LT = "LT"; CT = "CT"; RT = "RT"
+    LC = "LC"; CC = "CC"; RC = "RC"
+    LB = "LB"; CB = "CB"; RB = "RB"
+
+
+_ALIGN: dict[Anchor, tuple] = {
+    Anchor.LT: (bd.Align.MIN, bd.Align.MAX),
+    Anchor.CT: (bd.Align.CENTER, bd.Align.MAX),
+    Anchor.RT: (bd.Align.MAX, bd.Align.MAX),
+    Anchor.LC: (bd.Align.MIN, bd.Align.CENTER),
+    Anchor.CC: (bd.Align.CENTER, bd.Align.CENTER),
+    Anchor.RC: (bd.Align.MAX, bd.Align.CENTER),
+    Anchor.LB: (bd.Align.MIN, bd.Align.MIN),
+    Anchor.CB: (bd.Align.CENTER, bd.Align.MIN),
+    Anchor.RB: (bd.Align.MAX, bd.Align.MIN),
+}
+
+
+def rect(w: float, h: float, *, at: tuple[float, float], anchor: Anchor = Anchor.LB,
+         label: str | None = None) -> bd.Sketch:
+    """生成一个轴对齐矩形（不旋转），w 沿 X，h 沿 Y。
+
+    w / h 既可以是常量，也可以是从其它零件推导出来的表达式（如 span(...)）。
+    at 是 anchor 指定的那个点落在的坐标。
+    """
+    if w <= 0 or h <= 0:
+        raise ValueError(f"rect: w/h 必须为正，收到 w={w}, h={h}")
+    shape = bd.Pos(at[0], at[1]) * bd.Rectangle(w, h, align=_ALIGN[anchor])
+    if label is not None:
+        shape.label = label
+    return shape
+
+
+def span(a: float, b: float) -> float:
+    """两个同轴边界值之间的距离（与顺序无关）。"""
+    return abs(b - a)
+
+
+def bbox(shape):
+    """shape 的轴对齐包围盒；取 .min.X/.max.X/.min.Y/.max.Y 用。"""
+    return shape.bounding_box()
+
+
+@model
+def board():
+    # 天井场地
+    site = bd.Rectangle(25000, 16000, align=(bd.Align.MIN, bd.Align.MIN))
+    site.label = text.SITE
+
+    # 管道间（原烟囱维修房），不可利用的位置
+    pad = bd.Rectangle(3500, 2500, align=(bd.Align.MIN, bd.Align.MIN))
+    pad.label = text.PIPE_ROOM
+    pad.color = theme.PIPE_ROOM
+
+    # sill（原「槛」）：500 × 16000，左下角在 (16500, 0)
+    sill = bd.Pos(16500, 0) * bd.Rectangle(500, 16000, align=(bd.Align.MIN, bd.Align.MIN))
+    sill.label = text.SILL
+    sill.color = theme.SILL
+
+    # 操控台：宽度 = 管道间右边界 ~ sill 左边界（两个平行竖边之间的距离）
+    #         高度 = 与管道间等高
+    #         底边贴天井下侧底边（y = 0），左下角落在管道间右边界上
+    pb, sb = bbox(pad), bbox(sill)
+    controlPanel = rect(
+        w=span(pb.max.X, sb.min.X),
+        h=span(pb.min.Y, pb.max.Y),
+        at=(pb.max.X, 0),
+        anchor=Anchor.LB,
+        label=text.PANEL,
+    )
+
+    controlPanel.color = theme.PANEL      # 橘色填充（暂不加斜线阴影）
+
+    # ---------------- 尺寸标注：整个标注只有一个 part ----------------
+    gb = bbox(site)                      # 天井：0..25000 × 0..16000
+    site_w, site_h = span(gb.min.X, gb.max.X), span(gb.min.Y, gb.max.Y)
+    WALL = 300                           # 外墙厚
+    ENTRY_W = 1500                       # 玄关（墙洞）宽度
+    annotation = dimension_annotation(
+        site_w=site_w,
+        site_h=site_h,
+        panel_x1=pb.max.X,                   # 操控台左边界 3500
+        panel_x2=sb.min.X,                   # 操控台右边界 16500
+        gap=1100,
+        wall=WALL,
+        entry_w=ENTRY_W,
+    )
+
+    # ---------------- 通行系统：外墙 / 入口 / 通道 各一个 part ----------------
+    STAIR_LEN = 2500                     # 10 级 × 踏面 250
+    walls = outer_walls(site_w=site_w, site_h=site_h, wall=WALL, entry_w=ENTRY_W)
+    entry = entry_group(site_w=site_w, site_h=site_h, entry_w=ENTRY_W)
+    path = corridor_group(site_w=site_w, site_h=site_h, entry_w=ENTRY_W,
+                          stair_x1=sb.min.X + STAIR_LEN,   # 横段从 19000 起
+                          panel_x=sb.min.X)                # 楼梯从 16500 起
+
+    # 用 Compound 而不是相加：相加会做布尔并集，小的会被大的吞掉。
+    # 顺序即绘制顺序（后画的在上）：通道地面先画，门符号压在通道端头之上。
+    return bd.Compound(children=[site, pad, sill, controlPanel,
+                                 walls, path, entry, annotation])
+
+
+# ---------------------------------------------------------------- 三维实验
+# 只拉伸这四件：管道间、操控台、sill、楼梯。外墙/通道/玄关仍在平面阶段。
+ROOM_W, ROOM_D, ROOM_H = 3500, 2500, 2000
+PANEL_W, PANEL_D, PANEL_H = 13000, 2500, 2000
+SILL_W, SILL_D, SILL_H = 500, 16000, 500
+STAIR_X0, STAIR_W, STAIR_TREAD, STAIR_RISE, STAIR_COUNT = 16500, 1500, 250, 200, 10
+
+
+def solid(w: float, d: float, h: float, *, at=(0.0, 0.0, 0.0)) -> bd.Solid:
+    """一个轴对齐长方体，at 是它的最小角。"""
+    return bd.Pos(*at) * bd.Box(w, d, h, align=(bd.Align.MIN, bd.Align.MIN, bd.Align.MIN))
+
+
+@model
+def board_3d():
+    """三维：把四件按标高拉伸成实体。
+
+    楼梯每级做成 200 厚的踏面板，而不是实心到地 —— 后者在 x 16500–17000 段
+    会和 500 高的 sill 穿模，把 sill 整个包进去。
+    """
+    room = solid(ROOM_W, ROOM_D, ROOM_H)
+    room.label = text.PIPE_ROOM
+    room.color = theme.PIPE_ROOM
+
+    panel = solid(PANEL_W, PANEL_D, PANEL_H, at=(ROOM_W, 0, 0))
+    panel.label = text.PANEL
+    panel.color = theme.PANEL
+
+    sill3d = solid(SILL_W, SILL_D, SILL_H, at=(STAIR_X0, 0, 0))
+    sill3d.label = text.SILL
+    sill3d.color = theme.SILL
+
+    steps = None
+    for k in range(1, STAIR_COUNT + 1):
+        x = STAIR_X0 + (STAIR_COUNT - k) * STAIR_TREAD      # 第 k 级的位置
+        z = (k - 1) * STAIR_RISE                            # 踏面板下皮
+        step = solid(STAIR_TREAD, STAIR_W, STAIR_RISE, at=(x, 0, z))
+        steps = step if steps is None else steps + step
+    steps.label = text.STAIR
+    steps.color = theme.STAIR
+
+    return bd.Compound(children=[room, panel, sill3d, steps])
+
+
+if __name__ == "__main__":
+    board()
+    board_3d()

@@ -1,0 +1,8 @@
+# 过程产物，不进仓库
+__pycache__/
+*.pyc
+tmp/
+preview*.png
+
+# macOS
+.DS_Store
