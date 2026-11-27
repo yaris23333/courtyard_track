@@ -3,7 +3,8 @@
 - 天井：25000 × 16000，左下角在原点；
 - 管道间（原烟囱间）：3500 × 2500，左下角同样在原点，嵌在天井左下角内侧；
 - 槛：500 × 16000，左下角在 (16500, 0)，距天井右侧短边 8000–8500 mm；
-- 操控台：宽 13000（管道间右边界到 sill 左边界）× 高 2500，左下角 (3500, 0)，由 rect() 推导生成；
+- 操控台：宽 13000（管道间右边界到 sill 左边界）× 进深 2000，左下角 (3500, 0)，由 rect() 推导生成；
+- 赛车整备台：操控台与赛道之间的 13000 × 500 条带，左下角 (3500, 2000)；
 - 地漏：3 块 300×300 方块，中心落在短边中点连线 y=8000，贴左墙内侧 / sill 西侧 / 贴右墙内侧；
 - RC 赛道：sill 左侧的闭合环线，中心线与车道参数见 track.py。
 
@@ -98,18 +99,30 @@ def board():
     sill.color = theme.SILL
 
     # 操控台：宽度 = 管道间右边界 ~ sill 左边界（两个平行竖边之间的距离）
-    #         高度 = 与管道间等高
+    #         进深 2000（原 2500，前留 500 作整备台）
     #         底边贴天井下侧底边（y = 0），左下角落在管道间右边界上
     pb, sb = bbox(pad), bbox(sill)
+    PANEL_DEPTH = 2000
+    PREP_DEPTH = 500
     controlPanel = rect(
         w=span(pb.max.X, sb.min.X),
-        h=span(pb.min.Y, pb.max.Y),
+        h=PANEL_DEPTH,
         at=(pb.max.X, 0),
         anchor=Anchor.LB,
         label=text.PANEL,
     )
 
     controlPanel.color = theme.PANEL      # 橘色填充（暂不加斜线阴影）
+
+    # 赛车整备台：操控台与赛道之间的条带，宽度同操控台
+    prepArea = rect(
+        w=span(pb.max.X, sb.min.X),
+        h=PREP_DEPTH,
+        at=(pb.max.X, PANEL_DEPTH),
+        anchor=Anchor.LB,
+        label=text.PREP,
+    )
+    prepArea.color = theme.PREP
 
     # ---------------- RC 赛道：路面 + 标线，各一个 part ----------------
     track = track_parts()
@@ -124,6 +137,7 @@ def board():
     # ---------------- 尺寸标注：整个标注只有一个 part ----------------
     WALL = 300                           # 外墙厚
     ENTRY_W = 1500                       # 玄关（墙洞）宽度
+    CORRIDOR_W = 2500                    # L 形通道宽（竖段与横段同宽）
     annotation = dimension_annotation(
         site_w=site_w,
         site_h=site_h,
@@ -132,13 +146,16 @@ def board():
         gap=1100,
         wall=WALL,
         entry_w=ENTRY_W,
+        corridor_w=CORRIDOR_W,
     )
 
     # ---------------- 通行系统：外墙 / 入口 / 通道 各一个 part ----------------
+    STAIR_WIDTH = 2000                   # 楼梯宽（比通道窄，沿 y=0 对齐）
     STAIR_LEN = 2500                     # 10 级 × 踏面 250
     walls = outer_walls(site_w=site_w, site_h=site_h, wall=WALL, entry_w=ENTRY_W)
     entry = entry_group(site_w=site_w, site_h=site_h, entry_w=ENTRY_W)
-    path = corridor_group(site_w=site_w, site_h=site_h, entry_w=ENTRY_W,
+    path = corridor_group(site_w=site_w, site_h=site_h, corridor_w=CORRIDOR_W,
+                          stair_width=STAIR_WIDTH,
                           stair_x1=sb.min.X + STAIR_LEN,   # 横段从 19000 起
                           panel_x=sb.min.X)                # 楼梯从 16500 起
 
@@ -149,7 +166,7 @@ def board():
         bd.Compound(children=[site, pad, sill, controlPanel, walls, fixtures],
                     label=text.GROUP_SITE),
         bd.Compound(children=[path, entry], label=text.GROUP_CIRCULATION),
-        bd.Compound(children=[*track], label=text.GROUP_TRACK),
+        bd.Compound(children=[*track, prepArea], label=text.GROUP_TRACK),
         bd.Compound(children=[annotation], label=text.GROUP_DRAWING),
     ])
 
@@ -159,9 +176,9 @@ def board():
 # 外墙/通道/玄关仍在平面阶段。
 SITE_W, SITE_H, FLOOR_T = 25000, 16000, 100      # 天井地面：向 -z 100
 ROOM_W, ROOM_D, ROOM_H = 3500, 2500, 2000
-PANEL_W, PANEL_D, PANEL_H = 13000, 2500, 2000
+PANEL_W, PANEL_D, PANEL_H = 13000, 2000, 2000
 SILL_W, SILL_D, SILL_H = 500, 16000, 500
-STAIR_X0, STAIR_W, STAIR_TREAD, STAIR_RISE, STAIR_COUNT = 16500, 1500, 250, 200, 10
+STAIR_X0, STAIR_W, STAIR_TREAD, STAIR_RISE, STAIR_COUNT = 16500, 2000, 250, 200, 10
 
 
 def solid(w: float, d: float, h: float, *, at=(0.0, 0.0, 0.0)) -> bd.Solid:

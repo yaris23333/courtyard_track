@@ -23,6 +23,7 @@ def dimension_annotation(
     gap: float = 1100,
     wall: float = 300,
     entry_w: float = 1500,
+    corridor_w: float = 2500,
     label: str = text.DIMENSION,
     color: str = theme.DIMENSION,
     font_size: float = 900,
@@ -37,6 +38,7 @@ def dimension_annotation(
         gap                 标注线离图形的距离
         wall                外墙厚度（玄关尺寸标在墙外侧）
         entry_w             玄关（墙洞）宽度
+        corridor_w          通道宽度（竖段，从右墙量）
     """
     draft = bd.Draft(
         font_size=font_size,
@@ -51,6 +53,7 @@ def dimension_annotation(
     x_right, y_top = site_w, site_h
     entry_x0 = site_w - entry_w            # 23500
     entry_x1 = site_w                      # 25000
+    corridor_x0 = site_w - corridor_w      # 22500
 
     with bd.BuildSketch() as builder:
         # 操控台宽度（图下方）
@@ -71,8 +74,8 @@ def dimension_annotation(
             with bd.Locations((x_left, y)):
                 bd.Rectangle(gap, line_width, align=(bd.Align.MAX, bd.Align.CENTER))
 
-        # 通道宽度（竖段内部，跨通道量 1500）
-        bd.DimensionLine([(entry_x0, y_top / 2), (entry_x1, y_top / 2)], draft)
+        # 通道宽度（竖段内部，从右墙量 corridor_w）
+        bd.DimensionLine([(corridor_x0, y_top / 2), (entry_x1, y_top / 2)], draft)
 
         # 玄关宽度（上墙外侧）
         entry_dim_y = y_top + wall + gap * 2

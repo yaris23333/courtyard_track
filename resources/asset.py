@@ -65,7 +65,7 @@ def entry_symbol(
 def stair_symbol(
     *,
     origin_x: float,
-    width: float = 1500,
+    width: float = 2000,
     tread: float = 250,
     count: int = 10,
     line_width: float = 40,

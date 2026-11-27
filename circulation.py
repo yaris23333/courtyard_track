@@ -70,18 +70,21 @@ def entry_group(
     return merged
 
 
-def _corridor_floor(*, site_w: float, site_h: float, entry_w: float,
-                    width: float, stair_x1: float) -> "bd.Sketch":
-    """L 形通道地面：贴右墙的竖段（一直伸到上下墙的洞口）+ 贴下墙的横段。"""
-    x0 = site_w - entry_w            # 23500
-    run = x0 - stair_x1              # 4500
+def _corridor_floor(*, site_w: float, site_h: float, corridor_w: float,
+                    stair_x1: float) -> "bd.Sketch":
+    """L 形通道地面：贴右墙的竖段（一直伸到上下墙的洞口）+ 贴下墙的横段。
+
+    竖段比墙上的洞口宽（洞口仍按玄关 1500），多出来的部分在场地内侧。
+    """
+    x0 = site_w - corridor_w         # 25000 - 2500 = 22500
+    run = x0 - stair_x1              # 22500 - 19000 = 3500
 
     with bd.BuildSketch() as builder:
         # 竖段：y 从 0 到 site_h，两端直接接到墙上的玄关洞口
         with bd.Locations((x0, 0)):
-            bd.Rectangle(entry_w, site_h, align=(bd.Align.MIN, bd.Align.MIN))
+            bd.Rectangle(corridor_w, site_h, align=(bd.Align.MIN, bd.Align.MIN))
         with bd.Locations((stair_x1, 0)):
-            bd.Rectangle(run, width, align=(bd.Align.MIN, bd.Align.MIN))
+            bd.Rectangle(run, corridor_w, align=(bd.Align.MIN, bd.Align.MIN))
     return builder.sketch
 
 
@@ -89,8 +92,8 @@ def corridor_group(
     *,
     site_w: float,
     site_h: float,
-    entry_w: float = 1500,
-    width: float = 1500,
+    corridor_w: float = 2500,
+    stair_width: float = 2000,
     stair_x1: float = 19000,
     panel_x: float = 16500,
     tread: float = 250,
@@ -99,12 +102,12 @@ def corridor_group(
 ) -> "bd.Sketch":
     """通道：L 形通道地面 + 楼梯符号，合成一个 part。
 
-    竖段从 y=0 直通 y=site_h，两端接墙上的玄关洞口，
-    横段从楼梯右端 stair_x1 铺到竖段，不侵入梯段占位。
+    竖段从 y=0 直通 y=site_h，两端接墙上的玄关洞口；横段从楼梯右端
+    stair_x1 铺到竖段，不侵入梯段占位。楼梯比通道窄，沿 y=0 一侧对齐。
     """
-    floor = _corridor_floor(site_w=site_w, site_h=site_h, entry_w=entry_w,
-                            width=width, stair_x1=stair_x1)
-    steps = asset.stair_symbol(origin_x=panel_x, width=width, tread=tread,
+    floor = _corridor_floor(site_w=site_w, site_h=site_h, corridor_w=corridor_w,
+                            stair_x1=stair_x1)
+    steps = asset.stair_symbol(origin_x=panel_x, width=stair_width, tread=tread,
                                count=count, line_width=line_width)
 
     merged = floor + steps
