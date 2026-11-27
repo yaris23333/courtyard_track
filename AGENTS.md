@@ -23,6 +23,8 @@
 - `circulation.py`：通行系统的**布局**（外墙、入口、通道），只算坐标；
   入口 = 两扇门符号（无落脚区方块），通道 = 通道地面 + 楼梯符号，各自合成一个 part；
   操控台只保留纯色面，斜线阴影暂时不做（并集会把叠加的细线吞掉）。
+- `track.py`：RC 赛道的**布局**（中心线折点 + 统一圆角 + 2D offset 出路面/边线），
+  赛道单独一个 document；`board()` 里摊平追加「赛道」「赛道标线」两个 part。
 - `annotations.py`：所有尺寸标注。新增尺寸写进 `dimension_annotation()` 里的**同一个** `BuildSketch`，
   保证侧栏始终只有 1 个「标注」part（各自独立 Sketch 会各占 1 个 part）。
 - `resources/theme.py`：**唯一的颜色来源**，每个常量后面写含义（相当于图例）。

@@ -4,6 +4,7 @@
 - 管道间（原烟囱间）：3500 × 2500，左下角同样在原点，嵌在天井左下角内侧；
 - 槛：500 × 16000，左下角在 (16500, 0)，距天井右侧短边 8000–8500 mm；
 - 操控台：宽 13000（管道间右边界到 sill 左边界）× 高 2500，左下角 (3500, 0)，由 rect() 推导生成；
+- RC 赛道：sill 左侧的闭合环线，中心线与车道参数见 track.py。
 
 一个脚本、两个 document：
 - board      → 2D 俯视平面（可导 DXF）
@@ -23,6 +24,7 @@ from cad import model
 from annotations import dimension_annotation
 from circulation import corridor_group, entry_group, outer_walls
 from resources import text, theme
+from track import track_parts
 
 
 # ---------------------------------------------------------------- 布局小工具
@@ -107,6 +109,9 @@ def board():
 
     controlPanel.color = theme.PANEL      # 橘色填充（暂不加斜线阴影）
 
+    # ---------------- RC 赛道：路面 + 标线，各一个 part ----------------
+    track = track_parts()
+
     # ---------------- 尺寸标注：整个标注只有一个 part ----------------
     gb = bbox(site)                      # 天井：0..25000 × 0..16000
     site_w, site_h = span(gb.min.X, gb.max.X), span(gb.min.Y, gb.max.Y)
@@ -132,7 +137,7 @@ def board():
 
     # 用 Compound 而不是相加：相加会做布尔并集，小的会被大的吞掉。
     # 顺序即绘制顺序（后画的在上）：通道地面先画，门符号压在通道端头之上。
-    return bd.Compound(children=[site, pad, sill, controlPanel,
+    return bd.Compound(children=[site, pad, sill, controlPanel, *track,
                                  walls, path, entry, annotation])
 
 
