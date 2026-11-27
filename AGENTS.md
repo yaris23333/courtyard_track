@@ -21,30 +21,7 @@
 - 是否提交、提交信息写什么、要不要推送，一律等用户明确指令，或由用户手动提交；
 - 可以用 `git status` / `git diff` 汇报改了什么，但把提交动作留给用户。
 
-## 代码结构
-
-- `board_25000x16000.py`：**一个脚本、两个 document** ——
-  `board()` = 2D 俯视平面（可导 DXF），`board_3d()` = 3D 拉伸实体（可导 STEP/STL）。
-  一条 `cad run` 同时重建两者；导出能力按 document 判定，与脚本无关。
-- `circulation.py`：通行系统的**布局**（外墙、入口、通道），只算坐标；
-  入口 = 两扇门符号（无落脚区方块），通道 = 通道地面 + 楼梯符号，各自合成一个 part；
-  操控台只保留纯色面，斜线阴影暂时不做（并集会把叠加的细线吞掉）。
-- `track.py`：RC 赛道的**布局**（直线/圆弧中心线 → 50 mm / 2° 采样 → 2D offset 出路面/边线），
-  车道宽范围 **2400–3000**；可建造区 **x 0–23500 / y 2500–16000**，
-  外缘净距**左/下/上 0、右 400**；右侧折返段 R1800、其余 R2500；
-  `check_lane_width()` / `check_build_area()` 校验；P1 允许压 sill；
-  赛道单独一个 document；`board()` 里摊平追加「赛道」「赛道标线」「赛段」三个 part。
-- `annotations.py`：所有尺寸标注。新增尺寸写进 `dimension_annotation()` 里的**同一个** `BuildSketch`，
-  保证侧栏始终只有 1 个「标注」part（各自独立 Sketch 会各占 1 个 part）。
-- `resources/theme.py`：**唯一的颜色来源**，每个常量后面写含义（相当于图例）。
-- `resources/text.py`：part 名称与文案，是代码里**唯一**能安全用中文的地方。
-- `resources/asset.py`：通用图形（门符号、楼梯符号、斜线阴影），参数化、不设 label/颜色。
-- 标注值与布局从几何推导（`bbox` / `span`），不写死数字。
-- 一次性探针脚本用 `_` 前缀，用完立刻删除。
-
-`resources` 目录名不能叫 `resource`：那是 Python 标准库模块，而 `cad run` 把脚本目录放在
-`sys.path` 最后，`import resource.theme` 会命中标准库并报 `'resource' is not a package`（已实测）。
-
 ## 过程产物不进仓库
 
-`__pycache__/`、`tmp/`、`preview*.png` 由运行时或临时验证产生，不提交、不长期保留。
+- `__pycache__/`、`tmp/`、`preview*.png` 由运行时或临时验证产生，不提交、不长期保留。
+- 一次性探针脚本用 `_` 前缀，用完立刻删除。
