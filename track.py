@@ -2,21 +2,23 @@
 
 走线（逆时针，单位 mm，z=0）：
 
-    下直道 y=4000，到 x≈15300 转北
-      → SW1 沿 sill 西侧上行（x=15300，右缘离 sill 300）
-      → 顶部 R1050 回头弯（跨 sill 到东侧，SW2 x=17400，slot 300）
-      → SW2 下行到 y≈5800
-      → 底部 R1800 回头弯（到 SW3 x=21000）
-      → SW3 上行，在 (21000,14500) 以 90° 弯接回上直道
+    下直道 y=4000，到 x=14700 转北
+      → SW1 沿 sill 西侧上行（x=14700，右缘离 sill 300）
+      → 顶部水平段 T2（跨 sill 到东侧，SW2 x=18200）
+      → SW2 下行
+      → 底部 T3：底部直段 + 两个 90° 圆角，外弯侧贴下侧通道 top（y=2500）
+      → SW3 上行，经 45° 斜段转西接上直道（斜段外缘是右上排气扇的切线）
       → 上直道向西，经 D/E 两个 45° 弯、F 和 A 两个 90° 弯回到起点
 
 - 可建造区 x 0–22500 / y 2500–16000；外缘净距四边 0；
-- 车道宽分段：**L1 / L5 / T4 保持 3000**；其余路段 2400；内边固定按 3 m 车道的边界
-  （弯道内缘 R300 不变），宽度变化只动外边；**T1 外缘是一条与 L1/L2 相切的 R3300 单圆弧**，
-  车道 3.0→2.4 渐变；其余宽窄交界 1500 smootherstep；
+- 车道宽分段：**L1 / L5 保持 3000**；其余路段 2400；内边固定按 3 m 车道的边界，
+  宽度变化只动外边；**T1 外缘是一条与 L1/L2 相切的 R2400 单圆弧、内缘 R600**，
+  车道 3.0→2.4 渐变；其余宽窄交界 1500 smootherstep；**T4 斜段是 2400 等宽**，到上直道
+  的 2.4→3.0 在斜段出口的折角处直接切（不做 taper）；
 - 中心线：下直道 y=4000，上直道 y=14500；
-- 折返车道 SW1/SW2/SW3 = 15300 / 17400 / 21000；SW1–SW2 间距 2100（T2 半径 1050，
-  两腿 slot 300），SW2–SW3 间距 3600（T3 半径 1800）；其余大弯 R2500；
+- 折返车道 SW1/SW2/SW3 = 14700 / 18200 / 21600；SW1–SW2 间距 3500（T2 水平段，
+  两腿 slot 1100），SW2–SW3 间距 3400（T3 直线 + R1200 圆角，两腿 slot 400）；
+  T4 斜段 45°、净宽 2400，外缘与右上排气扇相切；其余大弯 R2500；
 - 起终点在操控台正前方（x 9500–10000），12×2 黑白格。
 
 几何做法
@@ -33,34 +35,66 @@ import build123d as bd
 
 from cad import model
 
+from fixtures import FAN_DIAMETER, fan_positions
 from resources import text, theme
 
 # ---------------------------------------------------------------- 赛道参数
 LANE_WIDTH_MIN = 2400.0      # 任意路段允许的最窄车道
 LANE_WIDTH_MAX = 3000.0      # 当前上限
-LANE_WIDTH_WIDE = 3000.0     # L1 / T1 / L5 / T4
+LANE_WIDTH_WIDE = 3000.0     # L1 / T1 / L5（T4 斜段 2400）
 LANE_WIDTH_NARROW = 2400.0   # 其余路段
+INNER_HALF = LANE_WIDTH_WIDE / 2   # 内边固定按 3 m 车道偏移的半宽（1500）
 WIDTH_TAPER = 2000.0         # 宽窄过渡段的中心线长度（smootherstep）
 
 R_MAIN = 2500.0              # 左上 D/E/F/A 与上直道的弯
-R_SWITCH = 1800.0            # 右侧三个折返弯（两条 180° + 上下 90°）
+R_SWITCH = 1800.0            # T1 下转 90°
 BOTTOM_Y = 4000.0            # 下直道中心线
 TOP_Y = 14500.0              # 上直道中心线
 
-# 折返车道中心线：SW1 西侧、SW2 跨 sill、SW3 东侧；间距 = 2×R_SWITCH。
+# 折返车道中心线：SW1 西侧、SW2 跨 sill、SW3 东侧。
 SW1_X = 14700.0        # L2 3 m 车道：左 13200 / 右 16200（离 sill 左缘 300）
 SW2_X = 18200.0        # L3：左 17300 / 右 19700（2.4 m，左缘离 sill 右缘 300）
 SW3_X = 21600.0        # L4：左 20100 / 右 22500（2.4 m，右缘贴通道 0）
-TOP_TURN_X = 21600.0         # SW3 与上直道的 90° 弯顶点
-TOP_TURN_Y = TOP_Y
-HAIRPIN_TOP_Y = 9300.0       # 顶部回头弯圆心高度
-HAIRPIN_BOTTOM_Y = 5800.0    # 底部回头弯圆心高度
-R_T2 = (SW2_X - SW1_X) / 2   # 顶部回头弯半径
-R_T3 = (SW3_X - SW2_X) / 2   # 底部回头弯半径
+
+# 顶部 T4：外弯角用一段斜段切掉，斜段两端都是折角。
+# 外缘 = 右上方那台排气扇（fixtures.py）的切线，扇子整颗留在路面外、净距 0；
+# 内缘与它平行，斜段净宽 = LANE_WIDTH_WIDE（3 m）。
+# 角度 = 斜段与右侧通道 left 边（x=22500，也是 SW3 的外边）的夹角：45° 是对称切角。
+# 以后只改 T4_CHAMFER_DEG，端点、内缘都由它推出来。
+T4_CHAMFER_DEG = 60.0
+T4_INNER_X = SW3_X - INNER_HALF                         # 20100
+T4_INNER_Y = TOP_Y - INNER_HALF                         # 13000
+T4_OUTER_X = SW3_X + (LANE_WIDTH_NARROW - INNER_HALF)   # 22500
+T4_OUTER_Y = TOP_Y + (LANE_WIDTH_WIDE - INNER_HALF)     # 16000
+
+# 右上排气扇（天井 25000 × 16000，见 board_25000x16000.py 的 SITE_W / SITE_H）
+T4_FAN_X, T4_FAN_Y = fan_positions(site_w=25000.0, site_h=16000.0)[0]
+T4_FAN_R = FAN_DIAMETER / 2
+
+_T4A = math.radians(T4_CHAMFER_DEG)
+T4_N = (math.cos(_T4A), math.sin(_T4A))                 # 斜段外法线（指向切掉的角）
+T4_C_OUT = T4_N[0] * T4_FAN_X + T4_N[1] * T4_FAN_Y - T4_FAN_R   # 外缘：扇子的切线
+T4_C_IN = T4_C_OUT - LANE_WIDTH_WIDE                    # 内缘：平行，斜段净宽 3 m
+T4_C_MID = T4_C_OUT - (LANE_WIDTH_WIDE - INNER_HALF)    # 中心线（离外缘 1500）
+T4_O_EDGE_Y = (T4_C_OUT - T4_OUTER_X * T4_N[0]) / T4_N[1]   # 外缘在 x=22500 上的端点
+T4_O_EDGE_X = (T4_C_OUT - T4_OUTER_Y * T4_N[1]) / T4_N[0]   # 外缘在 y=16000 上的端点
+T4_I_EDGE_Y = (T4_C_IN - T4_INNER_X * T4_N[0]) / T4_N[1]    # 内缘在 x=20100 上的端点
+T4_I_EDGE_X = (T4_C_IN - T4_INNER_Y * T4_N[1]) / T4_N[0]    # 内缘在 y=13000 上的端点
+T4_KINK1_Y = (T4_C_MID - SW3_X * T4_N[0]) / T4_N[1]     # 中心线：SW3 上端折点
+T4_KINK2_X = (T4_C_MID - TOP_Y * T4_N[1]) / T4_N[0]     # 中心线：上直道东端折点
 BAND_IN = 8150.0                                # T2 内侧 = L2 右侧地漏 top（7850–8150）
 T2_W = LANE_WIDTH_NARROW                        # T2 带宽 2.4（保持不变）
 BAND_OUT = BAND_IN + T2_W                       # T2 外侧（10550）
 T2_MID_Y = (BAND_IN + BAND_OUT) / 2             # T2 中心线（9350）
+
+# 底部 T3：直线 + 两个 90° 圆角的回头弯（不再是单段 180° 圆弧）。
+# 外弯侧（外缘最低处）贴下侧通道横段（y 0–2500）的 top，即外缘底边 y=2500。
+T3_OUTER_Y = 2500.0                                  # 外缘底边 = 通道横段 top
+T3_STRAIGHT_Y = T3_OUTER_Y + (LANE_WIDTH_NARROW - INNER_HALF)   # 底部直段中心线 3400
+T3_FILLET_R = 1200.0                                 # 两个 90° 圆角（须 ≤ INNER_HALF）
+T3_TIP_R = (SW3_X - SW2_X) / 2 - INNER_HALF          # 两腿之间舌尖圆角 R200
+T3_TIP_X = (SW2_X + SW3_X) / 2                       # 舌尖圆心 x（19900）
+T3_TIP_Y = T3_STRAIGHT_Y + INNER_HALF + T3_TIP_R     # 舌尖圆心 y（5100）
 
 EDGE_LINE_WIDTH = 100.0      # 边线宽
 EDGE_LINE_INSET = 100.0      # 边线距路面外缘的内缩量
@@ -78,9 +112,9 @@ TRACK_LABELS = (
     ("L2", SW1_X, 7500.0, 90.0),       # 折返西侧 SW1 上行（3 m）
     ("T2", 16450.0, T2_MID_Y, 0.0),     # L2→L3 顶部水平段
     ("L3", SW2_X, 7500.0, 90.0),       # 折返东侧 SW2 下行
-    ("T3", 19900.0, 4000.0, 0.0),      # L3→L4 底部 180°
+    ("T3", T3_TIP_X, T3_OUTER_Y + LANE_WIDTH_NARROW / 2, 0.0),   # L3→L4 底部回头弯（直段中线）
     ("L4", SW3_X, 9000.0, 90.0),       # 折返东侧 SW3 上行
-    ("T4", 21073.0, 13973.0, 0.0),     # L4→L5 顶部 90°
+    ("T4", (SW3_X + T4_KINK2_X) / 2, (T4_KINK1_Y + TOP_Y) / 2, 0.0),   # 斜段中线中点
     ("L5", 14000.0, TOP_Y, 0.0),       # 上直道
 )
 
@@ -121,6 +155,25 @@ def check_build_area(shape) -> None:
             f"赛道越出允许范围 x {x_min:.0f}–{x_max:.0f} / y {y_min:.0f}–{y_max:.0f}："
             f"bounds {bb.min.X:.1f},{bb.min.Y:.1f} – {bb.max.X:.1f},{bb.max.Y:.1f}"
         )
+
+
+def check_t4_chamfer() -> None:
+    """T4 斜段的两端必须落在四条直边上，换个角度不成立时要立刻报出来。"""
+    spans = (
+        ("外缘下端 y", T4_O_EDGE_Y, T3_STRAIGHT_Y + T3_FILLET_R, T4_OUTER_Y),
+        ("外缘上端 x", T4_O_EDGE_X, 12000.0, T4_OUTER_X),
+        ("内缘下端 y", T4_I_EDGE_Y, T3_TIP_Y, T4_INNER_Y),
+        ("内缘上端 x", T4_I_EDGE_X, 12000.0, T4_INNER_X),
+    )
+    for name, value, lo, hi in spans:
+        if not lo < value < hi:
+            raise ValueError(
+                f"T4 斜段 {name} = {value:.1f}，超出 {lo:.0f}–{hi:.0f}；"
+                f"角度 {T4_CHAMFER_DEG}° 不成立"
+            )
+
+
+check_t4_chamfer()
 
 
 # ---------------------------------------------------------------- 中心线
@@ -193,15 +246,17 @@ def _centerline(step: float = 50.0, arc_step: float = 2.0):
     line(pts[-1], (SW1_X, T2_MID_Y), LANE_WIDTH_WIDE)
     # 顶部 T2：水平段（L2 → L3）
     line(pts[-1], (SW2_X, T2_MID_Y), LANE_WIDTH_NARROW)
-    # SW2 下行 L3（窄）
-    line(pts[-1], (SW2_X, HAIRPIN_BOTTOM_Y), LANE_WIDTH_NARROW)
-    # 底部 180° 回头弯 T3（窄）：SW2 南 → SW3 北
-    arc((SW2_X + R_T3, HAIRPIN_BOTTOM_Y), R_T3, 180.0, 180.0,
-        LANE_WIDTH_NARROW)
-    # SW3 上行 L4（窄）→ 90° 西转 T4（宽）
-    line(pts[-1], (TOP_TURN_X, TOP_TURN_Y - R_SWITCH), LANE_WIDTH_NARROW)
-    corner((TOP_TURN_X, TOP_TURN_Y), d_n, d_w, R_SWITCH,
-           LANE_WIDTH_NARROW, LANE_WIDTH_WIDE)
+    # SW2 下行 L3（窄）到 T3 第一个圆角的切点
+    line(pts[-1], (SW2_X, T3_STRAIGHT_Y + T3_FILLET_R), LANE_WIDTH_NARROW)
+    # 底部 T3（窄）：90° 圆角 → 直段 → 90° 圆角，SW2 南 → SW3 北
+    corner((SW2_X, T3_STRAIGHT_Y), d_s, d_e, T3_FILLET_R,
+           LANE_WIDTH_NARROW, LANE_WIDTH_NARROW)
+    line(pts[-1], (SW3_X - T3_FILLET_R, T3_STRAIGHT_Y), LANE_WIDTH_NARROW)
+    corner((SW3_X, T3_STRAIGHT_Y), d_e, d_n, T3_FILLET_R,
+           LANE_WIDTH_NARROW, LANE_WIDTH_NARROW)
+    # SW3 上行 L4（窄）→ T4 斜段（3 m，外缘 = 右上排气扇切线）→ 上直道 L5（宽）
+    line(pts[-1], (SW3_X, T4_KINK1_Y), LANE_WIDTH_NARROW)
+    line(pts[-1], (T4_KINK2_X, TOP_Y), LANE_WIDTH_WIDE)
 
     # 上直道 L5（宽）向西 → D（45° 左，窄）→ E（45° 右，窄）
     #   → F（90° 左，窄）→ A（90° 左，窄）
@@ -228,7 +283,7 @@ def _centerline(step: float = 50.0, arc_step: float = 2.0):
 
 
 def _taper_widths(points, widths, taper):
-    """宽窄过渡：默认放在交界前；L4→T4 放在 T4 圆弧里（避免外缘越过通道边界）。"""
+    """宽窄过渡：默认放在交界前；L2→T2 与 T4 出口两个折角直接在角上切，不做斜向 taper。"""
     n = len(points)
     s = [0.0]
     for i in range(1, n):
@@ -240,7 +295,7 @@ def _taper_widths(points, widths, taper):
     def smooth(t):
         return t * t * t * (t * (t * 6 - 15) + 10)
 
-    def ramp(index, before, after, after_side=False):
+    def ramp(index, before, after):
         s0 = s[index]
         for i in range(n):
             d = s[i] - s0
@@ -248,21 +303,15 @@ def _taper_widths(points, widths, taper):
                 d -= total
             elif d < -total / 2:
                 d += total
-            if after_side:
-                if 0 <= d <= taper:
-                    out[i] = before + (after - before) * smooth(d / taper)
-            else:
-                if -taper <= d <= 0:
-                    out[i] = before + (after - before) * smooth((d + taper) / taper)
+            if -taper <= d <= 0:
+                out[i] = before + (after - before) * smooth((d + taper) / taper)
 
-    t4_tangent = (TOP_TURN_X, TOP_TURN_Y - R_SWITCH)
+    no_taper = ((SW1_X, T2_MID_Y), (SW3_X, T4_KINK1_Y), (T4_KINK2_X, TOP_Y))
     for i in range(1, n):
-        if math.dist(points[i - 1], (SW1_X, T2_MID_Y)) < 1e-6:
-            continue        # L2→T2：宽度在 90° 转角处收，不做斜向 taper
+        if any(math.dist(points[i - 1], p) < 1e-6 for p in no_taper):
+            continue        # L2→T2 / T4：宽度在折角处直接切，不做斜向 taper
         if widths[i] != widths[i - 1]:
-            after_side = (widths[i] > widths[i - 1]
-                          and math.dist(points[i - 1], t4_tangent) < 1e-6)
-            ramp(i, widths[i - 1], widths[i], after_side=after_side)
+            ramp(i, widths[i - 1], widths[i])
     if widths[0] != widths[-1]:
         ramp(0, widths[-1], widths[0])
     return out
@@ -273,10 +322,21 @@ T2_OUTER_R = 600.0               # T2 外侧圆角半径
 
 
 def _boundaries(points, widths):
-    """内缘 T1 用更大的 R600 圆角；外缘是与两条外边相切的 R2400 圆角。"""
+    """T1 内缘 R600、T3 舌尖 R200、T4 斜段两端都是显式折角；T1 外缘是与两条外边相切的 R2400 圆角。"""
     n = len(points)
     outer, inner = [], []
-    inner_half = LANE_WIDTH_WIDE / 2
+    inner_half = INNER_HALF
+
+    # T3 舌尖：两条腿之间的内边线以 R200 半圆收口（两腿 slot 400）。
+    # 外缘不用特判：中心线到路外恒为 900，90° 圆角自然得到 R2100、底边落在 y=2500。
+    t3_tip = [
+        (T3_TIP_X + T3_TIP_R * math.cos(math.radians(deg)),
+         T3_TIP_Y + T3_TIP_R * math.sin(math.radians(deg)))
+        for deg in range(180, 361, 10)
+    ]
+    t3_tip_added = False
+    t4_out_added = False
+    t4_in_added = False
 
     corner_x = SW1_X + (LANE_WIDTH_WIDE - inner_half)               # L2 右边 16200
     corner_y = BOTTOM_Y - LANE_WIDTH_WIDE / 2                      # L1 底边 2500
@@ -306,6 +366,14 @@ def _boundaries(points, widths):
         on_arc = (abs(math.dist((px, py), (t1_cx, t1_cy)) - R_SWITCH) < 1e-6
                   and px >= t1_cx - 1e-6 and py <= t1_cy + 1e-6)
         in_t1 = 12400.0 <= px <= 15600.0 and 3900.0 <= py <= 6300.0
+        # T3：中心线圆角半径（1200）小于内偏移量（1500），内缘不能按等距偏移，
+        # 改由舌尖圆角定义；这一段的中心线采样只用来生成外缘。
+        in_t3 = (SW2_X - 1e-6 <= px <= SW3_X + 1e-6
+                 and py < T3_TIP_Y - 1e-6)
+        # T4 斜段：外缘是排气扇切线、内缘平行（净宽 2400）。这一段两条边都显式给，
+        # 落在斜段里的采样不再按法线偏移（否则折角处会被倒成小斜边）。
+        in_t4_out = (px >= T4_O_EDGE_X - 1e-6 and py >= T4_KINK1_Y - 1e-6)
+        in_t4_in = (px >= T4_I_EDGE_X - 1e-6 and py >= T4_I_EDGE_Y - 1e-6)
 
         # ---------------- 外缘 ----------------
         l3_out = SW2_X - (LANE_WIDTH_NARROW - inner_half)      # L3 外边
@@ -315,7 +383,13 @@ def _boundaries(points, widths):
         near_l2 = abs(px - SW1_X) < 1e-6 and py > BAND_IN
         near_l3 = abs(px - SW2_X) < 1e-6 and py > BAND_IN
 
-        if on_t2:
+        if in_t4_out:
+            if not t4_out_added:
+                outer.append((T4_OUTER_X, T4_O_EDGE_Y))
+                outer.append((T4_O_EDGE_X, T4_OUTER_Y))
+                t4_out_added = True
+            ox = oy = None
+        elif on_t2:
             ox = min(max(px, corner_x), l3_out)
             oy = BAND_IN
         elif at_t2_w or near_l2:
@@ -360,10 +434,20 @@ def _boundaries(points, widths):
         else:
             ox = px + nx * (widths[i] - inner_half)
             oy = py + ny * (widths[i] - inner_half)
-        outer.append((ox, oy))
+        if ox is not None:
+            outer.append((ox, oy))
 
         # ---------------- 内缘 ----------------
-        if at_t2_w:
+        if in_t3:
+            if not t3_tip_added:
+                inner.extend(t3_tip)
+                t3_tip_added = True
+        elif in_t4_in:
+            if not t4_in_added:
+                inner.append((T4_INNER_X, T4_I_EDGE_Y))
+                inner.append((T4_I_EDGE_X, T4_INNER_Y))
+                t4_in_added = True
+        elif at_t2_w:
             inner.append((SW1_X - inner_half, T2_MID_Y))
             inner.append((SW1_X - inner_half, BAND_OUT - T2_OUTER_R))
             cx, cy = SW1_X - inner_half + T2_OUTER_R, BAND_OUT - T2_OUTER_R
