@@ -4,33 +4,75 @@
 局部原点对应 DXF 模型空间 (4476237, -2550201)，轴向沿用原图。
 """
 
+from decimal import Decimal, ROUND_HALF_UP
 from math import cos, hypot, radians, sin
 
 import build123d as bd
 from cad import model
+from cad.build123d import memo
 
 
-EXPECTED_AREA_M2 = 356.228600
+EXPECTED_AREA_M2 = 355.030103
 DETAIL_STROKE_MM = 14
 EXTERIOR_STROKE_MM = 55
 
 # 各显示面略微错开，避免俯视时线条与铺位面相互遮挡。
 DETAIL_Z = 0.2
+PARTITION_Z = 0.25
 EXTERIOR_Z = 0.3
+REGION_LABEL_Z = 0.35
 COLUMN_Z = 0.4
 COLUMN_NUMBER_Z = 0.5
 COLUMN_NUMBER_SIZE_MM = 420
+REGION_LABEL_SIZE_MM = 650
+REGION_LABEL_FONT_PATH = "/System/Library/Fonts/Hiragino Sans GB.ttc"
+CIRCULATION_COLOR = "#dce3eb"
 
 
 @model
 def floor_2f_01_02():
     """组装铺位面积、连续外围、门窗墙体细节和 14 根柱子。"""
+    column_data = BOUNDARY_COLUMNS + INTERIOR_COLUMNS
+    column_faces = {entry[0]: make_column(*entry) for entry in column_data}
     area_wire = closed_outline(AREA_POINTS, AREA_ARC_START, AREA_STOREFRONT_ARC)
-    floor_face = bd.Face(area_wire)
+    floor_face = bd.Face(area_wire).cut(make_column_gap_08_09(column_faces))
+    assert floor_face.is_valid
     actual_area_m2 = floor_face.area / 1_000_000
     assert abs(actual_area_m2 - EXPECTED_AREA_M2) < 0.001, actual_area_m2
-    floor_face.label = "铺位面积"
-    floor_face.color = "#eef1f5"
+
+    work_area = make_control_and_service_area(area_wire, column_faces)
+    onroad = make_onroad(area_wire, column_faces, work_area)
+    onroad_1_24 = make_onroad_1_24(area_wire, column_faces)
+    lower_left = make_lower_left_area(floor_face, onroad_1_24)
+    regions = (onroad, onroad_1_24, lower_left, work_area)
+    remaining_floor = floor_face.cut(*regions)
+    assert remaining_floor.is_valid
+    assert abs(remaining_floor.area + sum(region.area for region in regions) - floor_face.area) < 1
+    entrance, small_room, remaining_floor = split_remaining_floor(remaining_floor, onroad_1_24)
+    remaining_floor.label = "铺位其余区域"
+    remaining_floor.color = "#eef1f5"
+    rooms, multipurpose, partitions, (north_entry, safety_exit), column_margin = (
+        make_lower_left_layout(lower_left, column_faces[9], column_faces[11])
+    )
+    lower_left_layout = bd.Compound(
+        children=[*rooms, multipurpose, column_margin, partitions, north_entry, safety_exit],
+        label=lower_left.label,
+    )
+    floor_regions = bd.Compound(
+        children=[remaining_floor, onroad, onroad_1_24, entrance, small_room, work_area, lower_left_layout],
+        label="铺位面积",
+    )
+    region_labels = make_region_labels((onroad, onroad_1_24), REGION_LABEL_SIZE_MM, "场地标注")
+    room_labels = make_region_labels(
+        (*rooms, multipurpose, entrance, small_room, work_area, safety_exit), 360, "房间与走廊标注",
+        {
+            "走廊": (-5910, -690),
+            "正门区": (3850, 2900),
+            "安全通道门": (safety_exit.center().X + 200, -1000),
+        },
+        without_area=(safety_exit.label,),
+    )
+    margin_labels = make_region_labels((remaining_floor,), 200, "余量标注")
 
     exterior = make_exterior()
     # 细节放在一个父组下，保留门窗墙体图层原有的颜色和开关。
@@ -38,9 +80,9 @@ def floor_2f_01_02():
         children=[make_detail_layer(*layer) for layer in DXF_DETAILS],
         label="图纸细节",
     )
-    columns = make_column_group()
+    columns = make_column_group(column_data, column_faces)
     return bd.Compound(
-        children=[floor_face, exterior, details, columns],
+        children=[floor_regions, exterior, details, columns, region_labels, room_labels, margin_labels],
         label="星河广场 · 二层 2F-01/02",
     )
 
@@ -62,6 +104,260 @@ def closed_outline(points, arc_start, arc_midpoint):
     wire = bd.Wire(edges)
     assert wire.is_closed
     return wire
+
+
+def make_column_gap_08_09(columns):
+    """取 08 和 09 号柱相对柱面之间的整个平面净空。"""
+    column_08 = columns[8].bounding_box()
+    column_09 = columns[9].bounding_box()
+    west = max(column_08.min.X, column_09.min.X)
+    east = min(column_08.max.X, column_09.max.X)
+    south, north = column_08.max.Y, column_09.min.Y
+    corners = [(west, south, 0), (east, south, 0), (east, north, 0), (west, north, 0)]
+    return bd.Face(bd.Wire.make_polygon(corners, close=True))
+
+
+def make_control_and_service_area(area_wire, columns):
+    """取 07 号柱左边至 06 号柱右边、从南侧内墙向北 1000 mm。"""
+    column_07 = columns[7].bounding_box()
+    west, east = column_07.min.X, columns[6].bounding_box().max.X
+    midpoint = (west + east) / 2
+    wall_probe = bd.Edge.make_line((midpoint, column_07.min.Y, 0), (midpoint, column_07.max.Y, 0))
+    (wall_point,) = wall_probe.intersect(area_wire)
+    south, north = wall_point.Y, wall_point.Y + 1000
+    corners = [(west, south, 0), (east, south, 0), (east, north, 0), (west, north, 0)]
+    region = bd.Face(bd.Wire.make_polygon(corners, close=True))
+    region.label = "操控台+维修区"
+    region.color = "#f2cc68"
+    return region
+
+
+def make_onroad(area_wire, columns, work_area):
+    """按柱角与铺位内轮廓围合室内 onroad，并扣除操控台和维修区。"""
+    upper_left = columns[14].bounding_box().min
+    lower_column = columns[7].bounding_box()
+    lower_left = bd.Vector(lower_column.min.X, lower_column.max.Y)
+
+    upper_edge = min(columns[4].edges(), key=lambda edge: edge.center().Y)
+    lower_edge = max(columns[5].edges(), key=lambda edge: edge.center().Y)
+    to_floor = bd.Pos(Z=-COLUMN_Z)
+    (upper_right,) = (to_floor * upper_edge).intersect(area_wire)
+    (lower_right,) = (to_floor * lower_edge).intersect(area_wire)
+
+    assert abs(upper_left.Y - upper_right.Y) < 1e-6
+    assert abs(lower_left.Y - lower_right.Y) < 1e-6
+    assert abs(upper_left.X - lower_left.X) < 1e-6
+    assert abs(upper_right.X - lower_right.X) < 1e-6
+    corners = [upper_left, lower_left, lower_right, upper_right]
+    wire = bd.Wire.make_polygon([(point.X, point.Y, 0) for point in corners], close=True)
+    (region,) = bd.Face(wire).cut(work_area).faces()
+    region.label = "室内onroad"
+    region.color = "#a6d6c4"
+    return region
+
+
+def make_onroad_1_24(area_wire, columns):
+    """以 14 号柱左上角为右下角，向北到 2 号柱、向西到内墙。"""
+    column_14 = columns[14].bounding_box()
+    lower_right = bd.Vector(column_14.min.X, column_14.max.Y)
+    column_2_left = min(columns[2].edges(), key=lambda edge: edge.center().X)
+    (upper_right,) = (bd.Pos(Z=-COLUMN_Z) * column_2_left).intersect(area_wire)
+
+    # 内墙在更北处向西退让，矩形宽度取 14 号柱左上角所在横截面。
+    west_end = bd.Vector(area_wire.bounding_box().min.X, lower_right.Y)
+    westward = bd.Edge.make_line(lower_right, west_end)
+    (lower_left,) = westward.intersect(area_wire)
+    assert abs(upper_right.X - lower_right.X) < 1e-6
+    corners = [
+        (lower_right.X, lower_right.Y, 0),
+        (upper_right.X, upper_right.Y, 0),
+        (lower_left.X, upper_right.Y, 0),
+        (lower_left.X, lower_left.Y, 0),
+    ]
+    region = bd.Face(bd.Wire.make_polygon(corners, close=True))
+    region.label = "1:24 室内onroad"
+    region.color = "#a6c9eb"
+    return region
+
+
+def split_remaining_floor(remaining_floor, onroad_1_24):
+    """从 1:24 场地两侧各取一个独立的铺位面。"""
+    track_bounds = onroad_1_24.bounding_box()
+    faces_and_bounds = [(face, face.bounding_box()) for face in remaining_floor.faces()]
+    (entrance,) = [
+        face for face, bounds in faces_and_bounds
+        if bounds.min.X >= track_bounds.max.X - 1e-6 and bounds.max.Y > track_bounds.min.Y
+    ]
+    (small_room,) = [
+        face for face, bounds in faces_and_bounds
+        if bounds.max.X <= track_bounds.min.X + 1e-6 and bounds.min.Y > track_bounds.min.Y
+    ]
+    entrance.label = "正门区"
+    entrance.color = CIRCULATION_COLOR
+    small_room.label = "小房间"
+    small_room.color = "#eef1f5"
+    return entrance, small_room, remaining_floor.cut(entrance, small_room)
+
+
+def make_lower_left_area(floor_face, onroad_1_24):
+    """以 1:24 场地南边和 14 号柱左边的延长线截取左下区域。"""
+    floor_min = floor_face.bounding_box().min
+    track_bounds = onroad_1_24.bounding_box()
+    east, north = track_bounds.max.X, track_bounds.min.Y
+    corners = [
+        (floor_min.X, floor_min.Y, 0),
+        (east, floor_min.Y, 0),
+        (east, north, 0),
+        (floor_min.X, north, 0),
+    ]
+    clip = bd.Face(bd.Wire.make_polygon(corners, close=True))
+    # 柱间扣除可能在柱底留下独立的铺位面，将截取结果作为同一区域汇总。
+    region = bd.Compound(floor_face.intersect(clip).faces(), label="左下角不规则区域")
+    return region
+
+
+def make_lower_left_layout(lower_left, column_09, column_11):
+    """以安全通道门左门框为教学区东界，门框东侧接走廊及办公室。"""
+    bounds = lower_left.bounding_box()
+    east, north = bounds.max.X, bounds.max.Y
+    west = bounds.min.X
+    office_south = SOUTHWEST_SLOPE_END[1]
+    column_09_bounds = column_09.bounding_box()
+    office_north = column_11.bounding_box().max.Y
+    # 教学区分界对齐原 DXF 的安全通道门左门框。
+    classroom_east, safety_door_east, safety_door_y = -9736.137, -8136.137, 203.006
+
+    # 多功能区域北边与办公室对齐，南边贴墙段的西端确定办公室东边。
+    area_west, area_south = column_09_bounds.max.X, bounds.min.Y
+    area_corners = [
+        (area_west, area_south), (east, area_south), (east, office_north), (area_west, office_north),
+    ]
+    area_wire = bd.Wire.make_polygon([xyz(point) for point in area_corners], close=True)
+    (south_outline,) = lower_left.intersect(bd.Face(area_wire)).faces()
+    office_east = min(
+        vertex.X for vertex in south_outline.vertices() if abs(vertex.Y - area_south) < 1e-6
+    )
+
+    room_outlines = [
+        ("办公室（洽谈区）", "#efc8a7", [
+            (classroom_east, office_south), (office_east, office_south),
+            (office_east, office_north), (classroom_east, office_north),
+        ]),
+        ("教学区", "#ffe36b", [
+            (west, office_south), (classroom_east, office_south),
+            (classroom_east, safety_door_y), (west, safety_door_y),
+        ]),
+    ]
+    rooms = []
+    for name, color, points in room_outlines:
+        mask = bd.Face(bd.Wire.make_polygon([xyz(point) for point in points], close=True))
+        room = bd.Compound(lower_left.intersect(mask).faces(), label=name)
+        room.color = color
+        assert room.is_valid and room.area > 0
+        rooms.append(room)
+
+    (multipurpose,) = south_outline.cut(*rooms).faces()
+    multipurpose.label = "多功能区域"
+    multipurpose.color = CIRCULATION_COLOR
+    corridor_faces = lower_left.cut(*rooms, multipurpose).faces()
+    corridor = max(corridor_faces, key=lambda face: face.area)
+    corridor.label = "走廊"
+    corridor.color = CIRCULATION_COLOR
+    rooms.append(corridor)
+    # 08、09 号柱底下的独立面计入铺位面积，留作柱底余量。
+    column_margin = bd.Compound([face for face in corridor_faces if face is not corridor], label="柱底余量")
+    column_margin.color = "#eef1f5"
+    assert multipurpose.is_valid and corridor.is_valid and column_margin.is_valid
+    assert abs(sum(room.area for room in rooms) + multipurpose.area + column_margin.area - lower_left.area) < 1
+
+    # 教学区与办公室均向走廊开门，保留通往安全通道门的净空。
+    walls = [
+        ((classroom_east, safety_door_y), (classroom_east, -250)),
+        ((classroom_east, -1450), (classroom_east, office_south)),
+        ((classroom_east, office_north), (-9450, office_north)),
+        ((-8450, office_north), (office_east, office_north)),
+        ((office_east, office_north), (office_east, office_south)),
+    ]
+    strokes = [
+        detail_stroke(bd.Vector(*start), bd.Vector(*end), width=60, z=0)
+        for start, end in walls
+    ]
+    partition_faces = lower_left.intersect(bd.Compound(strokes)).faces()
+    partitions = bd.Pos(Z=PARTITION_Z) * bd.Compound(partition_faces)
+    partitions.label = "分隔线及门洞"
+    partitions.color = "#465260"
+
+    north_entry = make_route_arrow(150, north - 455, 0, "通往走廊")
+    safety_exit = make_route_arrow((classroom_east + safety_door_east) / 2, -260, 180, "安全通道门")
+    return rooms, multipurpose, partitions, (north_entry, safety_exit), column_margin
+
+
+def make_route_arrow(x, y, angle, label):
+    """标出入口或安全通道门的行进方向。"""
+    points = [(-45, 305), (45, 305), (45, -125), (165, -125), (0, -305), (-165, -125), (-45, -125)]
+    face = bd.Face(bd.Wire.make_polygon([xyz(point) for point in points], close=True))
+    arrow = bd.Pos(x, y, PARTITION_Z) * bd.Rot(Z=angle) * face
+    arrow.label = label
+    arrow.color = "#465260"
+    return arrow
+
+
+def make_region_labels(regions, size, layer_name, positions=None, *, without_area=()):
+    """在区域面心或指定点放置名称和面积，面积单列在名称下方。"""
+    positions = positions or {}
+    names = tuple(region.label for region in regions)
+    name_glyphs = make_region_glyphs(names, size)
+    measured_regions = tuple(region for region in regions if region.label not in without_area)
+    area_texts = tuple(f"{format_region_area(region.area)} m²" for region in measured_regions)
+    area_glyphs = dict(zip(
+        (region.label for region in measured_regions),
+        make_region_glyphs(area_texts, round(size * 0.72)),
+    ))
+    faces = []
+    for region, name in zip(regions, name_glyphs):
+        center = region.center()
+        x, y = positions.get(region.label, (center.X, center.Y))
+        area = area_glyphs.get(region.label)
+        if area is None:
+            lines = [(name, y)]
+        else:
+            gap = size * 0.20
+            name_height = name.bounding_box().size.Y
+            area_height = area.bounding_box().size.Y
+            lines = [(name, y + (gap + area_height) / 2), (area, y - (gap + name_height) / 2)]
+        for glyphs, line_y in lines:
+            glyph_center = glyphs.bounding_box().center()
+            placement = bd.Pos(x - glyph_center.X, line_y - glyph_center.Y, REGION_LABEL_Z)
+            faces.extend((placement * glyphs).faces())
+
+    labels = bd.Compound(faces, label=layer_name)
+    labels.color = "#263b53"
+    return labels
+
+
+def format_region_area(area_mm2):
+    """毫米平方转换为平方米，消除 CAD 浮点误差后四舍五入。"""
+    area_m2 = Decimal(str(round(area_mm2 / 1_000_000, 6)))
+    return area_m2.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+@memo
+def make_region_glyphs(names, size):
+    """直接载入中文字体文件，将区域名转为独立的 CAD 字形面。"""
+    from OCP.NCollection import NCollection_String
+    from OCP.StdPrs import StdPrs_BRepFont, StdPrs_BRepTextBuilder
+    from OCP.gp import gp_Ax3
+
+    # 直接按路径初始化，避免按字体名称查找时回退到缺少中文字形的字体。
+    font = StdPrs_BRepFont()
+    if not font.Init(NCollection_String(REGION_LABEL_FONT_PATH), float(size), 0):
+        raise RuntimeError(f"无法加载区域标注字体 {REGION_LABEL_FONT_PATH}")
+
+    builder = StdPrs_BRepTextBuilder()
+    glyph_sets = tuple(
+        bd.Compound(builder.Perform(font, NCollection_String(name), gp_Ax3())) for name in names
+    )
+    return glyph_sets
 
 
 def make_exterior():
@@ -99,16 +395,16 @@ def make_detail_layer(label, color, entities):
     return layer
 
 
-def detail_stroke(start, end):
+def detail_stroke(start, end, *, width=DETAIL_STROKE_MM, z=DETAIL_Z):
     """沿单段细线的法向扩出固定线宽。"""
     dx, dy = end.X - start.X, end.Y - start.Y
-    half_ratio = DETAIL_STROKE_MM / (2 * hypot(dx, dy))
+    half_ratio = width / (2 * hypot(dx, dy))
     u, v = -dy * half_ratio, dx * half_ratio
     corners = [
-        (start.X + u, start.Y + v, DETAIL_Z),
-        (end.X + u, end.Y + v, DETAIL_Z),
-        (end.X - u, end.Y - v, DETAIL_Z),
-        (start.X - u, start.Y - v, DETAIL_Z),
+        (start.X + u, start.Y + v, z),
+        (end.X + u, end.Y + v, z),
+        (end.X - u, end.Y - v, z),
+        (start.X - u, start.Y - v, z),
     ]
     return bd.Face(bd.Wire.make_polygon(corners, close=True))
 
@@ -123,10 +419,9 @@ def make_column(number, name, x, y, angle):
     return column
 
 
-def make_column_group():
+def make_column_group(data, column_faces):
     """柱面和编号分别合成图元，侧边栏按整组收纳。"""
-    data = BOUNDARY_COLUMNS + INTERIOR_COLUMNS
-    columns = bd.Compound([make_column(*entry) for entry in data], label="柱面")
+    columns = bd.Compound(list(column_faces.values()), label="柱面")
     columns.color = COLUMN_COLOR
     numbers = []
     for number, _, x, y, _ in data:
@@ -138,8 +433,10 @@ def make_column_group():
 
 
 # 以下为图纸坐标与柱位，可按原图复核或修改。
+SOUTHWEST_SLOPE_START = (-15536.137, -3088.415)
+SOUTHWEST_SLOPE_END = (-12177.558, -6446.994)
 AREA_POINTS = [
-    (-15536.137, -3088.415),
+    SOUTHWEST_SLOPE_START,
     (-15536.137, 203.006),
     (-7136.137, 203.006),
     (-7136.137, 453.006),
@@ -151,9 +448,7 @@ AREA_POINTS = [
     (3050.339, 8600.775),
     (10811.606, 818.177),
     (19463.863, 818.006),
-    (19463.863, -8046.994),
-    (11513.863, -8046.994),
-    (11513.863, -7946.994),
+    (19463.863, -7946.994),  # 5–6 柱间向东延续 6–7 柱间的南侧内边线
     (9963.863, -7946.994),
     (-4086.137, -7946.994),
     (-4086.137, -6247.005),
@@ -161,7 +456,7 @@ AREA_POINTS = [
     (-4986.137, -7946.994),
     (-5486.137, -7946.994),
     (-5486.137, -6446.994),
-    (-12177.558, -6446.994),
+    SOUTHWEST_SLOPE_END,
 ]
 # 内侧店面弧从第 10 个顶点出发。中点由原 DXF 多段线的凸度换算。
 AREA_ARC_START = 9
