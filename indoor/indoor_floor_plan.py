@@ -5,7 +5,7 @@
 """
 
 from decimal import Decimal, ROUND_HALF_UP
-from math import cos, hypot, radians, sin
+from math import atan2, cos, degrees, hypot, radians, sin, sqrt
 
 import build123d as bd
 from cad import model
@@ -13,8 +13,14 @@ from cad.build123d import memo
 
 
 EXPECTED_AREA_M2 = 355.030103
+SERVICE_STRIP_DEPTH_MM = 1000
+EQUIPMENT_DOOR_OFFSET_FROM_NORTH_MM = 1415.397
+COLUMN_PASSAGE_CORNER_DISTANCE_MM = 1200
+COLUMN_PASSAGE_WIDTH_MM = COLUMN_PASSAGE_CORNER_DISTANCE_MM / sqrt(2)
+COLUMN_PASSAGE_FILLET_MM = 300
 DETAIL_STROKE_MM = 14
 EXTERIOR_STROKE_MM = 55
+OUTLET_REACH_MM = 320
 
 # 各显示面略微错开，避免俯视时线条与铺位面相互遮挡。
 DETAIL_Z = 0.2
@@ -40,40 +46,69 @@ def floor_2f_01_02():
     actual_area_m2 = floor_face.area / 1_000_000
     assert abs(actual_area_m2 - EXPECTED_AREA_M2) < 0.001, actual_area_m2
 
-    work_area = make_control_and_service_area(area_wire, column_faces)
-    onroad = make_onroad(area_wire, column_faces, work_area)
+    repair_area = make_repair_area(area_wire, column_faces)
+    onroad = make_onroad(area_wire, column_faces, repair_area)
     onroad_1_24 = make_onroad_1_24(area_wire, column_faces)
     lower_left = make_lower_left_area(floor_face, onroad_1_24)
-    regions = (onroad, onroad_1_24, lower_left, work_area)
+    regions = (onroad, onroad_1_24, lower_left, repair_area)
     remaining_floor = floor_face.cut(*regions)
     assert remaining_floor.is_valid
     assert abs(remaining_floor.area + sum(region.area for region in regions) - floor_face.area) < 1
-    entrance, small_room, remaining_floor = split_remaining_floor(remaining_floor, onroad_1_24)
-    remaining_floor.label = "铺位其余区域"
-    remaining_floor.color = "#eef1f5"
-    rooms, multipurpose, partitions, (north_entry, safety_exit), column_margin = (
+    _, small_room = split_remaining_floor(remaining_floor, onroad_1_24)
+    small_room_bounds = small_room.bounding_box()
+    small_room_center = small_room_bounds.center()
+    small_room_east = small_room_bounds.max.X
+    small_room_door_south, small_room_door_north = small_room_center.Y - 400, small_room_center.Y + 400
+    small_room_door = make_entry_symbol(
+        "小房间入口", (small_room_east, small_room_door_north), (small_room_east, small_room_door_south),
+    )
+    rooms, (repair_room, equipment_room), partitions, (safety_exit, entry_symbols), column_margin = (
         make_lower_left_layout(lower_left, column_faces[9], column_faces[11])
     )
+    assert abs(equipment_room.bounding_box().max.X - repair_area.bounding_box().min.X) < 1e-6
+    service_room_details, repair_label_center = make_service_room_details(repair_room, equipment_room)
+
+    column_footprint = bd.Pos(Z=-COLUMN_Z) * column_faces[14]
+    passage_outline = make_column_passage_outline(column_footprint)
+    track_extension = column_footprint.bounding_box().max.Y - onroad_1_24.bounding_box().min.Y
+    passage_1_24_outline = make_column_passage_outline(column_footprint, west_extension=track_extension)
+    onroad = trim_onroad_at_passage(onroad, passage_outline)
+    onroad_1_24 = trim_onroad_at_passage(onroad_1_24, passage_1_24_outline)
+    occupied_regions = (
+        onroad, onroad_1_24, repair_room, equipment_room, repair_area, small_room, *rooms,
+        column_margin, column_footprint,
+    )
+    (circulation,) = floor_face.cut(*occupied_regions).faces()
+    circulation.label = "走廊通道"
+    circulation.color = CIRCULATION_COLOR
+    assert circulation.is_valid
+    assert abs(circulation.area + sum(region.area for region in occupied_regions) - floor_face.area) < 1
+
     lower_left_layout = bd.Compound(
-        children=[*rooms, multipurpose, column_margin, partitions, north_entry, safety_exit],
+        children=[*rooms, column_margin, partitions, safety_exit, entry_symbols],
         label=lower_left.label,
     )
     floor_regions = bd.Compound(
-        children=[remaining_floor, onroad, onroad_1_24, entrance, small_room, work_area, lower_left_layout],
+        children=[
+            onroad, onroad_1_24, circulation, small_room, repair_room, equipment_room, repair_area, lower_left_layout,
+        ],
         label="铺位面积",
     )
     region_labels = make_region_labels((onroad, onroad_1_24), REGION_LABEL_SIZE_MM, "场地标注")
     room_labels = make_region_labels(
-        (*rooms, multipurpose, entrance, small_room, work_area, safety_exit), 360, "房间与走廊标注",
+        (*rooms, circulation, small_room, equipment_room, repair_area, safety_exit), 360, "房间与走廊标注",
         {
-            "走廊": (-5910, -690),
-            "正门区": (3850, 2900),
+            circulation.label: (-5910, -690),
+            small_room.label: (
+                small_room_center.X, (small_room_bounds.min.Y + OUTLET_REACH_MM + small_room_door_south) / 2,
+            ),
             "安全通道门": (safety_exit.center().X + 200, -1000),
         },
         without_area=(safety_exit.label,),
     )
-    margin_labels = make_region_labels((remaining_floor,), 200, "余量标注")
-
+    repair_room_labels = make_region_labels(
+        (repair_room,), 270, "独立维修间标注", {repair_room.label: repair_label_center},
+    )
     exterior = make_exterior()
     # 细节放在一个父组下，保留门窗墙体图层原有的颜色和开关。
     details = bd.Compound(
@@ -81,8 +116,12 @@ def floor_2f_01_02():
         label="图纸细节",
     )
     columns = make_column_group(column_data, column_faces)
+    outlets = make_power_outlets((*rooms, repair_room), small_room, onroad, repair_area, column_faces, area_wire)
     return bd.Compound(
-        children=[floor_regions, exterior, details, columns, region_labels, room_labels, margin_labels],
+        children=[
+            floor_regions, exterior, details, columns, region_labels, room_labels, repair_room_labels,
+            small_room_door, service_room_details, outlets,
+        ],
         label="星河广场 · 二层 2F-01/02",
     )
 
@@ -117,62 +156,117 @@ def make_column_gap_08_09(columns):
     return bd.Face(bd.Wire.make_polygon(corners, close=True))
 
 
-def make_control_and_service_area(area_wire, columns):
+def make_column_passage_outline(footprint, *, west_extension=0):
+    """从 14 号柱向外放出通道，并倒圆两片赛道相接的角。"""
+    bounds = footprint.bounding_box()
+    center = bounds.center()
+    outline = bd.Pos(center.X - west_extension / 2, center.Y) * bd.Face.make_rect(
+        bounds.size.X + 2 * COLUMN_PASSAGE_WIDTH_MM + west_extension, bounds.size.Y + 2 * COLUMN_PASSAGE_WIDTH_MM,
+    )
+    # 西北和东南两个角分别嵌在 1:24 场地和室内 onroad 的凹角处。
+    track_corners = [
+        vertex for vertex in outline.vertices() if (vertex.X - center.X) * (vertex.Y - center.Y) < 0
+    ]
+    return outline.fillet_2d(COLUMN_PASSAGE_FILLET_MM, track_corners)
+
+
+def trim_onroad_at_passage(region, outline):
+    """用通道裁出赛道凹口，并倒圆凹口与赛道原边线的两个接角。"""
+    (notched,) = region.cut(outline).faces()
+    junctions = region.outer_wire().intersect(outline.outer_wire(), include_touched=True)
+    assert junctions is not None and len(junctions) == 2
+    corners = [
+        vertex for vertex in notched.vertices()
+        if any(vertex.distance_to(junction) < 1e-6 for junction in junctions)
+    ]
+    assert len(corners) == 2
+    trimmed = notched.fillet_2d(COLUMN_PASSAGE_FILLET_MM, corners)
+    trimmed.label = region.label
+    trimmed.color = region.color
+    assert trimmed.is_valid and trimmed.area > 0
+    return trimmed
+
+
+def make_repair_area(area_wire, columns):
     """取 07 号柱左边至 06 号柱右边、从南侧内墙向北 1000 mm。"""
     column_07 = columns[7].bounding_box()
     west, east = column_07.min.X, columns[6].bounding_box().max.X
     midpoint = (west + east) / 2
     wall_probe = bd.Edge.make_line((midpoint, column_07.min.Y, 0), (midpoint, column_07.max.Y, 0))
     (wall_point,) = wall_probe.intersect(area_wire)
-    south, north = wall_point.Y, wall_point.Y + 1000
+    south, north = wall_point.Y, wall_point.Y + SERVICE_STRIP_DEPTH_MM
     corners = [(west, south, 0), (east, south, 0), (east, north, 0), (west, north, 0)]
     region = bd.Face(bd.Wire.make_polygon(corners, close=True))
-    region.label = "操控台+维修区"
+    region.label = "维修区"
     region.color = "#f2cc68"
     return region
 
 
-def make_onroad(area_wire, columns, work_area):
-    """按柱角与铺位内轮廓围合室内 onroad，并扣除操控台和维修区。"""
-    upper_left = columns[14].bounding_box().min
-    lower_column = columns[7].bounding_box()
-    lower_left = bd.Vector(lower_column.min.X, lower_column.max.Y)
+def make_service_room_details(repair_room, equipment_room):
+    """画出房间隔断，独立维修间东侧及设备间北侧各留一道小门。"""
+    bounds = repair_room.bounding_box()
+    equipment_bounds = equipment_room.bounding_box()
+    west, door_wall_x = bounds.min.X, bounds.max.X
+    south, north = bounds.min.Y, bounds.max.Y
+    equipment_west, east = equipment_bounds.min.X, equipment_bounds.max.X
+    strip_north = equipment_bounds.max.Y
+    door_center_y = north - EQUIPMENT_DOOR_OFFSET_FROM_NORTH_MM
+    hinge, jamb = (door_wall_x, door_center_y + 400), (door_wall_x, door_center_y - 400)
+    equipment_hinge = (equipment_west + 300, strip_north)
+    equipment_jamb = (equipment_hinge[0] + 800, strip_north)
+    walls = [
+        ((west, north), (door_wall_x, north)), ((door_wall_x, north), hinge),
+        (jamb, (door_wall_x, south)),
+        ((equipment_west, strip_north), equipment_hinge), (equipment_jamb, (east, strip_north)),
+        ((east, strip_north), (east, south)),
+    ]
+    partitions = bd.Compound([
+        detail_stroke(bd.Vector(*start), bd.Vector(*end), width=60, z=PARTITION_Z)
+        for start, end in walls
+    ], label="独立维修间与设备间隔断")
+    partitions.color = "#465260"
+    repair_door = make_entry_symbol("独立维修间入口", hinge, jamb)
+    equipment_door = make_entry_symbol("设备间入口", equipment_hinge, equipment_jamb)
+    details = bd.Compound(children=[partitions, repair_door, equipment_door], label="独立维修间与设备间隔断及门")
+    return details, (bounds.center().X, (south + jamb[1]) / 2)
 
+
+def make_onroad(area_wire, columns, repair_area):
+    """从 14 号柱南侧向南延至内墙，并扣除维修区。"""
+    upper_left = columns[14].bounding_box().min
     upper_edge = min(columns[4].edges(), key=lambda edge: edge.center().Y)
-    lower_edge = max(columns[5].edges(), key=lambda edge: edge.center().Y)
-    to_floor = bd.Pos(Z=-COLUMN_Z)
-    (upper_right,) = (to_floor * upper_edge).intersect(area_wire)
-    (lower_right,) = (to_floor * lower_edge).intersect(area_wire)
+    (upper_right,) = (bd.Pos(Z=-COLUMN_Z) * upper_edge).intersect(area_wire)
+    south = area_wire.bounding_box().min.Y
 
     assert abs(upper_left.Y - upper_right.Y) < 1e-6
-    assert abs(lower_left.Y - lower_right.Y) < 1e-6
-    assert abs(upper_left.X - lower_left.X) < 1e-6
-    assert abs(upper_right.X - lower_right.X) < 1e-6
-    corners = [upper_left, lower_left, lower_right, upper_right]
-    wire = bd.Wire.make_polygon([(point.X, point.Y, 0) for point in corners], close=True)
-    (region,) = bd.Face(wire).cut(work_area).faces()
+    corners = [
+        (upper_left.X, upper_left.Y, 0), (upper_left.X, south, 0),
+        (upper_right.X, south, 0), (upper_right.X, upper_right.Y, 0),
+    ]
+    wire = bd.Wire.make_polygon(corners, close=True)
+    (region,) = bd.Face(wire).cut(repair_area).faces()
     region.label = "室内onroad"
     region.color = "#a6d6c4"
     return region
 
 
 def make_onroad_1_24(area_wire, columns):
-    """以 14 号柱左上角为右下角，向北到 2 号柱、向西到内墙。"""
+    """以 14 号柱左侧为东界，南边与 13 号柱右侧的墙下边齐平。"""
     column_14 = columns[14].bounding_box()
-    lower_right = bd.Vector(column_14.min.X, column_14.max.Y)
+    west_probe_start = bd.Vector(column_14.min.X, column_14.max.Y)
     column_2_left = min(columns[2].edges(), key=lambda edge: edge.center().X)
     (upper_right,) = (bd.Pos(Z=-COLUMN_Z) * column_2_left).intersect(area_wire)
 
     # 内墙在更北处向西退让，矩形宽度取 14 号柱左上角所在横截面。
-    west_end = bd.Vector(area_wire.bounding_box().min.X, lower_right.Y)
-    westward = bd.Edge.make_line(lower_right, west_end)
-    (lower_left,) = westward.intersect(area_wire)
-    assert abs(upper_right.X - lower_right.X) < 1e-6
+    west_end = bd.Vector(area_wire.bounding_box().min.X, west_probe_start.Y)
+    westward = bd.Edge.make_line(west_probe_start, west_end)
+    (west_wall,) = westward.intersect(area_wire)
+    assert abs(upper_right.X - west_probe_start.X) < 1e-6
     corners = [
-        (lower_right.X, lower_right.Y, 0),
+        (west_probe_start.X, COLUMN_13_WALL_SOUTH_Y, 0),
         (upper_right.X, upper_right.Y, 0),
-        (lower_left.X, upper_right.Y, 0),
-        (lower_left.X, lower_left.Y, 0),
+        (west_wall.X, upper_right.Y, 0),
+        (west_wall.X, COLUMN_13_WALL_SOUTH_Y, 0),
     ]
     region = bd.Face(bd.Wire.make_polygon(corners, close=True))
     region.label = "1:24 室内onroad"
@@ -196,7 +290,8 @@ def split_remaining_floor(remaining_floor, onroad_1_24):
     entrance.color = CIRCULATION_COLOR
     small_room.label = "小房间"
     small_room.color = "#eef1f5"
-    return entrance, small_room, remaining_floor.cut(entrance, small_room)
+    assert abs(remaining_floor.area - entrance.area - small_room.area) < 1
+    return entrance, small_room
 
 
 def make_lower_left_area(floor_face, onroad_1_24):
@@ -219,7 +314,7 @@ def make_lower_left_area(floor_face, onroad_1_24):
 def make_lower_left_layout(lower_left, column_09, column_11):
     """以安全通道门左门框为教学区东界，门框东侧接走廊及办公室。"""
     bounds = lower_left.bounding_box()
-    east, north = bounds.max.X, bounds.max.Y
+    east = bounds.max.X
     west = bounds.min.X
     office_south = SOUTHWEST_SLOPE_END[1]
     column_09_bounds = column_09.bounding_box()
@@ -256,26 +351,54 @@ def make_lower_left_layout(lower_left, column_09, column_11):
         assert room.is_valid and room.area > 0
         rooms.append(room)
 
-    (multipurpose,) = south_outline.cut(*rooms).faces()
+    (multipurpose_outline,) = south_outline.cut(*rooms).faces()
+    multipurpose_bounds = multipurpose_outline.bounding_box()
+    bar_west, bar_north = multipurpose_bounds.min.X, multipurpose_bounds.max.Y
+    bar_east, bar_south = bar_west + 1500, bar_north - 2000
+    bar_corners = [(bar_west, bar_south), (bar_east, bar_south), (bar_east, bar_north), (bar_west, bar_north)]
+    bar = bd.Face(bd.Wire.make_polygon([xyz(point) for point in bar_corners], close=True))
+    bar.label = "吧台区"
+    bar.color = "#82b6a8"
+
+    # 维修间在吧台下方，设备间沿南墙延至 07 号柱左侧。
+    strip_north = area_south + SERVICE_STRIP_DEPTH_MM
+    repair_corners = [
+        (bar_west, area_south), (bar_east, area_south), (bar_east, bar_south), (bar_west, bar_south),
+    ]
+    repair_room = bd.Face(bd.Wire.make_polygon([xyz(point) for point in repair_corners], close=True))
+    repair_room.label = "独立维修间"
+    repair_room.color = "#e3c482"
+    equipment_corners = [
+        (bar_east, area_south), (east, area_south), (east, strip_north), (bar_east, strip_north),
+    ]
+    equipment_room = bd.Face(bd.Wire.make_polygon([xyz(point) for point in equipment_corners], close=True))
+    equipment_room.label = "设备间"
+    equipment_room.color = "#f6e3aa"
+    service_rooms = (repair_room, equipment_room)
+    (multipurpose,) = multipurpose_outline.cut(bar, *service_rooms).faces()
     multipurpose.label = "多功能区域"
-    multipurpose.color = CIRCULATION_COLOR
-    corridor_faces = lower_left.cut(*rooms, multipurpose).faces()
+    multipurpose.color = "#c4e2d7"
+    assert bar.is_valid and all(room.is_valid for room in service_rooms) and multipurpose.is_valid
+    service_room_area = sum(room.area for room in service_rooms)
+    assert abs(multipurpose.area + bar.area + service_room_area - multipurpose_outline.area) < 1
+    rooms.extend((multipurpose, bar))
+
+    corridor_faces = lower_left.cut(*rooms, *service_rooms).faces()
     corridor = max(corridor_faces, key=lambda face: face.area)
-    corridor.label = "走廊"
-    corridor.color = CIRCULATION_COLOR
-    rooms.append(corridor)
     # 08、09 号柱底下的独立面计入铺位面积，留作柱底余量。
     column_margin = bd.Compound([face for face in corridor_faces if face is not corridor], label="柱底余量")
     column_margin.color = "#eef1f5"
-    assert multipurpose.is_valid and corridor.is_valid and column_margin.is_valid
-    assert abs(sum(room.area for room in rooms) + multipurpose.area + column_margin.area - lower_left.area) < 1
+    assert corridor.is_valid and column_margin.is_valid
+    assert abs(sum(room.area for room in rooms) + corridor.area + service_room_area + column_margin.area - lower_left.area) < 1
 
     # 教学区与办公室均向走廊开门，保留通往安全通道门的净空。
+    classroom_hinge, classroom_jamb = (classroom_east, -250), (classroom_east, -1450)
+    office_hinge, office_jamb = (-9450, office_north), (-8450, office_north)
     walls = [
-        ((classroom_east, safety_door_y), (classroom_east, -250)),
-        ((classroom_east, -1450), (classroom_east, office_south)),
-        ((classroom_east, office_north), (-9450, office_north)),
-        ((-8450, office_north), (office_east, office_north)),
+        ((classroom_east, safety_door_y), classroom_hinge),
+        (classroom_jamb, (classroom_east, office_south)),
+        ((classroom_east, office_north), office_hinge),
+        (office_jamb, (office_east, office_north)),
         ((office_east, office_north), (office_east, office_south)),
     ]
     strokes = [
@@ -287,9 +410,83 @@ def make_lower_left_layout(lower_left, column_09, column_11):
     partitions.label = "分隔线及门洞"
     partitions.color = "#465260"
 
-    north_entry = make_route_arrow(150, north - 455, 0, "通往走廊")
     safety_exit = make_route_arrow((classroom_east + safety_door_east) / 2, -260, 180, "安全通道门")
-    return rooms, multipurpose, partitions, (north_entry, safety_exit), column_margin
+    entry_symbols = bd.Compound([
+        make_entry_symbol("教学区入口", classroom_hinge, classroom_jamb),
+        make_entry_symbol("办公室入口", office_hinge, office_jamb),
+    ], label="单扇平开门符号")
+    return rooms, service_rooms, partitions, (safety_exit, entry_symbols), column_margin
+
+
+def make_power_outlets(rooms, small_room, onroad, repair_area, columns, area_wire):
+    """沿房间边界、柱边及南墙布置电源插座。"""
+    rooms_by_label = {room.label: room for room in rooms}
+    office_edges = rooms_by_label["办公室（洽谈区）"].edges()
+    office_south = min(office_edges, key=lambda edge: edge.center().Y).center()
+    office_west = min(office_edges, key=lambda edge: edge.center().X).center()
+    office_east = max(office_edges, key=lambda edge: edge.center().X).center()
+    office_north = max(office_edges, key=lambda edge: edge.center().Y).bounding_box()
+    repair_west = min(rooms_by_label["独立维修间"].edges(), key=lambda edge: edge.center().X)
+    # 从北向南沿维修间左边，内墙轮廓第一次接上该边的位置。
+    repair_wall_contact = max(
+        (vertex for vertex in area_wire.vertices() if repair_west.distance_to(vertex) < 1e-6),
+        key=lambda vertex: vertex.Y,
+    )
+    classroom_north = max(rooms_by_label["教学区"].edges(), key=lambda edge: edge.center().Y).center()
+    slope_x0, slope_y0 = SOUTHWEST_SLOPE_START
+    slope_x1, slope_y1 = SOUTHWEST_SLOPE_END
+    slope_angle = degrees(atan2(slope_x1 - slope_x0, slope_y0 - slope_y1))
+
+    bar = rooms_by_label["吧台区"].bounding_box()
+    small_room_bounds = small_room.bounding_box()
+    column_14 = columns[14].bounding_box()
+    onroad_east = max(onroad.edges(), key=lambda edge: edge.center().X).bounding_box()
+    wall_west, wall_east = columns[7].bounding_box().max.X, columns[6].bounding_box().min.X
+    work_south = repair_area.bounding_box().min.Y
+    points = (
+        ("吧台电源插座", bar.max.X, bar.center().Y, 0),
+        ("办公室底边插座", office_south.X, office_south.Y, 90),
+        ("办公室左边插座", office_west.X, office_west.Y, 0),
+        ("办公室右边插座", office_east.X, office_east.Y, 180),
+        ("办公室上边插座", office_north.max.X - office_north.size.X / 4, office_north.max.Y, -90),
+        ("独立维修间左边插座", repair_wall_contact.X, repair_wall_contact.Y, 0),
+        ("小房间底边插座", small_room_bounds.center().X, small_room_bounds.min.Y, 90),
+        ("14 号柱上边插座", column_14.center().X, column_14.max.Y, 90),
+        ("室内 onroad 右边插座", onroad_east.max.X, onroad_east.min.Y + onroad_east.size.Y / 3, 180),
+        ("06–07 号柱间插座", wall_west + (wall_east - wall_west) / 3, work_south, 90),
+        ("教学区斜边插座", (slope_x0 + slope_x1) / 2, (slope_y0 + slope_y1) / 2, slope_angle),
+        ("教学区上边插座", classroom_north.X, classroom_north.Y, -90),
+    )
+    return bd.Compound(children=[make_power_outlet(*point) for point in points], label="电源插座")
+
+
+def make_power_outlet(label, x, y, angle):
+    """在边线定位通用插座符号，方向角指向半圆的开口。"""
+    radius = 180
+    arc_tip = OUTLET_REACH_MM - radius
+    symbol = make_detail_layer(label, "#263b53", (
+        ("L", (0, 0, arc_tip, 0)),
+        ("A", (OUTLET_REACH_MM, -radius, arc_tip, 0, OUTLET_REACH_MM, radius)),
+    ), width=45, z=REGION_LABEL_Z)
+    return bd.Pos(x, y) * bd.Rot(Z=angle) * symbol
+
+
+def make_entry_symbol(label, hinge, jamb):
+    """以门洞两端定位门槛、铰点和顺时针开启 90° 的门扇及开启弧。"""
+    x, y = hinge
+    dx, dy = jamb[0] - x, jamb[1] - y
+    open_tip = (x + dy, y - dx)
+    arc_midpoint = (x + (dx + dy) * sqrt(0.5), y + (dy - dx) * sqrt(0.5))
+    color = "#047c6d"
+    linework = make_detail_layer("门扇及开启弧", color, (
+        ("L", (*hinge, *open_tip)),
+        ("A", (*jamb, *arc_midpoint, *open_tip)),
+        ("L", (*hinge, *jamb)),
+    ), width=40, z=PARTITION_Z)
+    pivot = bd.Pos(x, y, PARTITION_Z) * bd.Face(bd.Wire.make_circle(80))
+    symbol = bd.Compound([linework, pivot], label=label)
+    symbol.color = color
+    return symbol
 
 
 def make_route_arrow(x, y, angle, label):
@@ -374,8 +571,8 @@ def make_exterior():
     return part
 
 
-def make_detail_layer(label, color, entities):
-    """保留精确的 DXF 线和圆弧，另生成俯视时可见的细线面。"""
+def make_detail_layer(label, color, entities, *, width=DETAIL_STROKE_MM, z=DETAIL_Z):
+    """保留精确的线段和圆弧，另生成俯视时可见的细线面。"""
     edges = []
     strokes = []
     for kind, coords in entities:
@@ -389,7 +586,7 @@ def make_detail_layer(label, color, entities):
         edges.append(edge)
         samples = [edge.position_at(i / subdivisions) for i in range(subdivisions + 1)]
         for start, end in zip(samples, samples[1:]):
-            strokes.append(detail_stroke(start, end))
+            strokes.append(detail_stroke(start, end, width=width, z=z))
     layer = bd.Compound([*edges, *strokes], label=label)
     layer.color = color
     return layer
@@ -435,12 +632,13 @@ def make_column_group(data, column_faces):
 # 以下为图纸坐标与柱位，可按原图复核或修改。
 SOUTHWEST_SLOPE_START = (-15536.137, -3088.415)
 SOUTHWEST_SLOPE_END = (-12177.558, -6446.994)
+COLUMN_13_WALL_SOUTH_Y = 453.006
 AREA_POINTS = [
     SOUTHWEST_SLOPE_START,
     (-15536.137, 203.006),
     (-7136.137, 203.006),
-    (-7136.137, 453.006),
-    (-4086.137, 453.006),
+    (-7136.137, COLUMN_13_WALL_SOUTH_Y),
+    (-4086.137, COLUMN_13_WALL_SOUTH_Y),
     (-4086.137, 6053.006),
     (-5535.188, 6053.006),
     (-5535.188, 8753.006),
