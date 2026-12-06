@@ -1,15 +1,15 @@
-"""星河广场二层 2F-01/02。单位毫米，运行 cad run 2F-01-02.py。
+"""星河广场二层 2F-01/02。单位毫米，运行 cad run indoor/indoor_floor_plan.py。
 
 本文件可独立运行。建模入口在上方，铺位内外轮廓、柱位和原图细节坐标在下方。
 局部原点对应 DXF 模型空间 (4476237, -2550201)，轴向沿用原图。
 """
 
 from decimal import Decimal, ROUND_HALF_UP
-from math import atan2, cos, degrees, hypot, radians, sin, sqrt
+from math import atan2, ceil, cos, degrees, hypot, radians, sin, sqrt
 
 import build123d as bd
 from cad import model
-from cad.build123d import memo
+from cad.build123d import closest_points, memo
 
 
 EXPECTED_AREA_M2 = 355.030103
@@ -33,6 +33,85 @@ COLUMN_NUMBER_SIZE_MM = 420
 REGION_LABEL_SIZE_MM = 650
 REGION_LABEL_FONT_PATH = "/System/Library/Fonts/Hiragino Sans GB.ttc"
 CIRCULATION_COLOR = "#dce3eb"
+ONROAD_LANE_WIDTH_MM = model.param("onroad_lane_width", 1500, unit="mm", step=50)
+ONROAD_PLAN_GAP_MM = 2500
+ONROAD_CURB_WIDTH_MM = 45
+ONROAD_CURB_SEGMENT_MM = 400
+ONROAD_DIVIDER_STROKE_MM = 40
+
+# 谷田部参考方案的平滑轮廓节点。X、Y 同以参考场地短边为单位，Y 向下。
+ONROAD_ISLAND_REFERENCE_ASPECT = 2.377836
+ONROAD_ISLAND_OUTLINES = (
+    (  # 1
+        (.4930, .2240), (.4730, .1970), (.4360, .1800), (.3890, .1800),
+        (.3380, .2010), (.2860, .2470), (.2400, .3050), (.2060, .3720),
+        (.1840, .4300), (.1890, .4620), (.2070, .4770), (.2290, .4720),
+        (.2460, .4520), (.2720, .4060), (.3100, .3530), (.3590, .3040),
+        (.4150, .2650), (.4700, .2420),
+    ),
+    None,  # 2 号岛按毫米尺寸建圆角三角形。
+    (  # 3
+        (.5488, .5723), (.5401, .5732), (.5307, .5708), (.5209, .5655),
+        (.5113, .5576), (.5027, .5477), (.4959, .5362), (.4917, .5240),
+        (.4907, .5117), (.4933, .5001), (.4994, .4899), (.5084, .4819),
+        (.5195, .4767), (.5316, .4748), (.5436, .4763), (.5543, .4814),
+        (.5629, .4896), (.5690, .5003), (.5724, .5128), (.5732, .5261),
+        (.5716, .5392), (.5681, .5511), (.5630, .5609), (.5565, .5682),
+    ),
+    (  # 4
+        (1.0972, .1974), (1.1010, .2081), (1.1000, .2221), (1.0944, .2390),
+        (1.0848, .2578), (1.0716, .2770), (1.0556, .2948), (1.0373, .3097),
+        (1.0178, .3200), (.9980, .3246), (.9791, .3231), (.9626, .3157),
+        (.9499, .3033), (.9422, .2873), (.9405, .2693), (.9450, .2509),
+        (.9557, .2336), (.9717, .2184), (.9916, .2058), (1.0136, .1963),
+        (1.0360, .1899), (1.0568, .1868), (1.0746, .1869), (1.0883, .1904),
+    ),
+    (  # 5
+        (1.0334, .5509), (1.0285, .5657), (1.0529, .5749), (1.0859, .5762),
+        (1.1292, .5696), (1.1730, .5549), (1.2106, .5316), (1.2402, .5026),
+        (1.2633, .4674), (1.2783, .4293), (1.2788, .4064), (1.2695, .4010),
+        (1.2562, .4153), (1.2343, .4436), (1.2055, .4743), (1.1720, .5020),
+        (1.1352, .5237), (1.0967, .5393), (1.0664, .5461), (1.0445, .5474),
+    ),
+    (  # 6
+        (1.4510, .3270), (1.4760, .2820), (1.5220, .2320), (1.5800, .1860),
+        (1.6510, .1490), (1.7260, .1250), (1.7990, .1120), (1.8670, .1110),
+        (1.9270, .1210), (1.9660, .1430), (1.9790, .1670), (1.9690, .1840),
+        (1.9450, .1860), (1.9070, .1780), (1.8570, .1770), (1.7950, .1840),
+        (1.7310, .1990), (1.6630, .2200), (1.5960, .2510), (1.5380, .2860),
+        (1.4930, .3220), (1.4660, .3460), (1.4530, .3440),
+    ),
+    (  # 7
+        (1.7436, .5072), (1.7441, .5207), (1.7398, .5338), (1.7308, .5454),
+        (1.7179, .5545), (1.7018, .5606), (1.6838, .5636), (1.6652, .5638),
+        (1.6473, .5616), (1.6315, .5575), (1.6189, .5520), (1.6102, .5452),
+        (1.6060, .5372), (1.6065, .5283), (1.6115, .5185), (1.6207, .5081),
+        (1.6334, .4978), (1.6488, .4884), (1.6658, .4808), (1.6834, .4761),
+        (1.7005, .4749), (1.7161, .4778), (1.7290, .4846), (1.7384, .4947),
+    ),
+    None,  # 8 号岛按毫米尺寸建圆角三角形。
+)
+ONROAD_ISLAND_LABEL_POSITIONS = (
+    (.105, .401), (.522, .773), (.663, .521), (1.014, .110),
+    (1.140, .350), (1.460, .440), (1.830, .400), (2.100, .807),
+)
+ONROAD_ISLAND_BOTTOM_GAPS_MM = {2: 2000, 8: 2000}
+ONROAD_ISLAND_LEFT_GAPS_MM = {1: 1600, 2: 1600}
+# 2 号岛底边压成水平边，与场地底边平行；底角沿原左边线落到 y=0（160×1447.557/1317.557），
+# 左边线方向不变，1–2 号岛的 2 米净距也不受影响。
+ONROAD_ISLAND_2_TRIANGLE_MM = ((0, 1447.557), (175.7868, 0), (1650, 0))
+ONROAD_ISLAND_2_CORNER_RADIUS_MM = 80
+ONROAD_ISLAND_8_RIGHT_GAP_MM = 1661
+ONROAD_ISLAND_8_BASE_MM = 1100
+ONROAD_ISLAND_8_HEIGHT_MM = 1450
+ONROAD_ISLAND_8_CORNER_RADIUS_MM = 120
+# 保留 1 号岛的上端纵向基准，压缩轮廓以校准与 2 号岛的 2 米净距。
+ONROAD_ISLAND_1_DEPTH_SCALE = 0.498886728
+
+# 6 号岛是贴着上边和右边的 L 形：臂宽 750，两条臂的长度各取所在场边的 1/2。
+ONROAD_ISLAND_6_ARM_MM = 750
+ONROAD_ISLAND_6_LENGTH_SCALE = 0.5
+ONROAD_ISLAND_6_CORNER_RADIUS_MM = 120
 
 
 @model
@@ -117,11 +196,19 @@ def floor_2f_01_02():
     )
     columns = make_column_group(column_data, column_faces)
     outlets = make_power_outlets((*rooms, repair_room), small_room, onroad, repair_area, column_faces, area_wire)
+    floor_parts = [
+        floor_regions, exterior, details, columns, region_labels, room_labels, repair_room_labels,
+        small_room_door, service_room_details, outlets,
+    ]
+    floor_bounds = bd.Compound(floor_parts).bounding_box()
+    outline_plan, barrier_plan, island_plan = make_onroad_plans(onroad)
+    plan_x = floor_bounds.max.X + ONROAD_PLAN_GAP_MM
+    plan_y = floor_face.bounding_box().min.Y
+    outline_plan = bd.Pos(plan_x, plan_y) * outline_plan
+    barrier_plan = bd.Pos(outline_plan.bounding_box().max.X + ONROAD_PLAN_GAP_MM, plan_y) * barrier_plan
+    island_plan = bd.Pos(barrier_plan.bounding_box().max.X + ONROAD_PLAN_GAP_MM, plan_y) * island_plan
     return bd.Compound(
-        children=[
-            floor_regions, exterior, details, columns, region_labels, room_labels, repair_room_labels,
-            small_room_door, service_room_details, outlets,
-        ],
+        children=[*floor_parts, outline_plan, barrier_plan, island_plan],
         label="星河广场 · 二层 2F-01/02",
     )
 
@@ -248,6 +335,341 @@ def make_onroad(area_wire, columns, repair_area):
     region.label = "室内onroad"
     region.color = "#a6d6c4"
     return region
+
+
+def make_onroad_plans(onroad):
+    """以同一个旋转后的场地生成可并排对照的平面。"""
+    original_bounds = onroad.bounding_box()
+    site = bd.Rot(Z=180) * bd.Pos(-original_bounds.max.X, -original_bounds.max.Y) * onroad
+    assert abs(site.area - onroad.area) < 0.01
+
+    centerline = make_onroad_centerline()
+    half_width = ONROAD_LANE_WIDTH_MM / 2
+    outer = centerline.offset_2d(half_width, kind=bd.Kind.ARC)
+    inner = centerline.offset_2d(-half_width, kind=bd.Kind.ARC)
+    road = bd.Face(outer, [inner])
+    assert road.is_valid and outer.is_closed and inner.is_closed
+    assert abs(road.area - ONROAD_LANE_WIDTH_MM * centerline.length) < 0.01, "赛道路缘相交"
+    assert sum(face.area for face in road.cut(site).faces()) < 0.01, "路面超出室内 onroad 场地"
+
+    barrier_plan = make_onroad_barrier_plan(bd.Pos() * site, ONROAD_LANE_WIDTH_MM)
+    island_plan = make_onroad_island_plan(bd.Pos() * site)
+    outline_plan = make_onroad_track_plan(site, road, centerline, half_width)
+    return outline_plan, barrier_plan, island_plan
+
+
+def make_onroad_track_plan(site, road, centerline, half_width):
+    site.label = "室内 onroad 场地"
+    site.color = "#f7dc52"
+    road = bd.Pos(Z=0.1) * road
+    road.label = "室内 onroad 路面"
+    road.color = "#242a32"
+
+    return bd.Compound(
+        children=[
+            site, road, *make_onroad_curbs(centerline, half_width), make_onroad_start_grid(half_width),
+            make_onroad_plan_title(site, "室内 onroad 图名"),
+        ],
+        label="室内 onroad 赛道平面",
+    )
+
+
+def make_onroad_barrier_plan(site, lane_width):
+    """在原场地里摆岛、连线，由剩余地面形成一条能绕行的闭环。"""
+    island_outlines, segments = make_onroad_barrier_layout(site, lane_width)
+    islands = [bd.Face(bd.Wire.make_polygon([xyz(point) for point in outline], close=True))
+               for outline in island_outlines]
+    lines = [bd.Edge.make_line(xyz(start), xyz(end)) for start, end in segments]
+    strokes = [detail_stroke(line @ 0, line @ 1, width=ONROAD_DIVIDER_STROKE_MM, z=0) for line in lines]
+    assert all(not piece.cut(site).faces() for piece in (*islands, *strokes)), "围挡超出场地"
+    (lane,) = site.cut(*islands, *strokes).faces()
+    assert lane.is_valid and len(lane.inner_wires()) == 1, "围挡须留出一条可绕内岛的闭环"
+
+    boundary = bd.Pos(Z=0.15) * site.outer_wire()
+    boundary.label = "场地边界"
+    boundary.color = "#263743"
+    dividers = bd.Pos(Z=0.2) * bd.Compound([*lines, *(stroke.cut(*islands) for stroke in strokes)])
+    dividers.label = "围挡线段"
+    dividers.color = "#263743"
+    island_group = bd.Pos(Z=0.2) * bd.Compound(islands)
+    island_group.label = "隔离岛"
+    island_group.color = "#e0a354"
+    site.label = "室内 onroad · 围挡方案"
+    site.color = "#e4ebf0"
+    grid = make_onroad_start_grid(
+        lane_width / 2, center_y=lane_width / 2, color="#263743", label="围挡方案发车线",
+    )
+    return bd.Compound(
+        children=[site, boundary, dividers, island_group, grid, make_onroad_plan_title(site, "围挡方案图名")],
+        label="室内 onroad 围挡平面",
+    )
+
+
+def make_onroad_island_plan(site):
+    """在旋转后的场地中布置八座隔离岛。"""
+    bounds = site.bounding_box()
+    center = bounds.center()
+    scale = min(bounds.size.X / ONROAD_ISLAND_REFERENCE_ASPECT, bounds.size.Y)
+
+    def place(point):
+        x, y = point
+        return center.X + (x - ONROAD_ISLAND_REFERENCE_ASPECT / 2) * scale, center.Y + (0.5 - y) * scale
+
+    islands = []
+    positions = {}
+    outlines_and_labels = zip(ONROAD_ISLAND_OUTLINES, ONROAD_ISLAND_LABEL_POSITIONS, strict=True)
+    for number, (outline, label_position) in enumerate(outlines_and_labels, 1):
+        if number == 1:
+            north = min(y for _, y in outline)
+            outline = [(x, north + (y - north) * ONROAD_ISLAND_1_DEPTH_SCALE) for x, y in outline]
+            x, y = label_position
+            label_position = (x, north + (y - north) * ONROAD_ISLAND_1_DEPTH_SCALE)
+        if number == 2:
+            left = bounds.min.X + ONROAD_ISLAND_LEFT_GAPS_MM[number]
+            bottom = bounds.min.Y + ONROAD_ISLAND_BOTTOM_GAPS_MM[number]
+            corners = [(left + x, bottom + y) for x, y in ONROAD_ISLAND_2_TRIANGLE_MM]
+            triangle = bd.Face(bd.Wire.make_polygon([xyz(point) for point in corners], close=True))
+            face = triangle.fillet_2d(ONROAD_ISLAND_2_CORNER_RADIUS_MM, triangle.vertices())
+        elif number == 6:
+            face = make_island_6_l(site)
+        elif outline is None:
+            right = bounds.max.X - ONROAD_ISLAND_8_RIGHT_GAP_MM
+            bottom = bounds.min.Y + ONROAD_ISLAND_BOTTOM_GAPS_MM[number]
+            corners = [
+                (right - ONROAD_ISLAND_8_BASE_MM, bottom),
+                (right, bottom),
+                (right, bottom + ONROAD_ISLAND_8_HEIGHT_MM),
+            ]
+            triangle = bd.Face(bd.Wire.make_polygon([xyz(point) for point in corners], close=True))
+            face = triangle.fillet_2d(ONROAD_ISLAND_8_CORNER_RADIUS_MM, triangle.vertices())
+        else:
+            face = bd.Face(make_closed_island_wire([place(point) for point in outline]))
+        bottom_gap = ONROAD_ISLAND_BOTTOM_GAPS_MM.get(number)
+        left_gap = ONROAD_ISLAND_LEFT_GAPS_MM.get(number)
+        dx = dy = 0
+        if bottom_gap is not None or left_gap is not None:
+            island_bounds = face.bounding_box()
+            if left_gap is not None:
+                dx = bounds.min.X + left_gap - island_bounds.min.X
+            if bottom_gap is not None:
+                dy = bounds.min.Y + bottom_gap - island_bounds.min.Y
+            face = bd.Pos(dx, dy) * face
+        assert face.outer_wire().is_closed and face.is_valid, f"{number} 号岛轮廓不闭合或无效"
+        assert not face.cut(site).faces(), f"{number} 号岛超出场地"
+        assert all(face.distance_to(other) > 0 for other in islands), f"{number} 号岛与其他岛接触"
+        face.label = str(number)
+        islands.append(face)
+        label_x, label_y = place(label_position)
+        positions[face.label] = (label_x + dx, label_y + dy)
+        if number == 6:
+            island_bounds = face.bounding_box()
+            positions[face.label] = (
+                (island_bounds.min.X + island_bounds.max.X) / 2,
+                island_bounds.max.Y - ONROAD_ISLAND_6_ARM_MM / 2,
+            )
+
+    numbers = make_region_labels(
+        islands, 340, "岛编号", positions, without_area=tuple(positions),
+    )
+    for island in islands:
+        island.color = "#e0a354"
+    island_group = bd.Pos(Z=0.2) * bd.Compound(children=islands, label="隔离岛")
+
+    endpoints = closest_points(islands[1], islands[7])
+    start, end = endpoints.point_a, endpoints.point_b
+    connector_face = detail_stroke(start, end, width=ONROAD_DIVIDER_STROKE_MM, z=0)
+    connector = bd.Pos(Z=0.22) * bd.Compound([
+        bd.Edge.make_line(start, end),
+        connector_face,
+    ])
+    connector.label = "2–8 黄色连线"
+    connector.color = "#efbf19"
+
+    boundary = bd.Pos(Z=0.15) * site.outer_wire()
+    boundary.label = "场地边界"
+    boundary.color = "#263743"
+    site.label = "岛式布局"
+    site.color = "#e4ebf0"
+    return bd.Compound(
+        children=[site, boundary, island_group, connector, numbers, make_onroad_plan_title(site, "岛式布局图名")],
+        label="室内 onroad · 岛式布局",
+    )
+
+
+
+def make_island_6_l(site):
+    """贴着上边和右边的 L 形岛：上臂从左端（台阶）到右墙，右臂下到右墙下端。"""
+    bounds = site.bounding_box()
+    top_edge = right_edge = None
+    for edge in site.outer_wire().edges():
+        start, end = edge @ 0, edge @ 1
+        if abs(start.Y - end.Y) < 1e-6 and max(start.X, end.X) > bounds.max.X - 1e-6:
+            top_edge = edge
+        elif abs(start.X - end.X) < 1e-6 and abs(start.X - bounds.max.X) < 1e-6:
+            right_edge = edge
+    assert top_edge is not None and right_edge is not None, "找不到右上角的场边"
+    left_x = min((top_edge @ 0).X, (top_edge @ 1).X)
+    right_x = max((top_edge @ 0).X, (top_edge @ 1).X)
+    top_y = (top_edge @ 0).Y
+    bottom_y = min((right_edge @ 0).Y, (right_edge @ 1).Y)
+    arm = ONROAD_ISLAND_6_ARM_MM
+    top_length = (right_x - left_x) * ONROAD_ISLAND_6_LENGTH_SCALE
+    right_length = (top_y - bottom_y) * ONROAD_ISLAND_6_LENGTH_SCALE
+    corners = [
+        (right_x - top_length, top_y), (right_x, top_y), (right_x, top_y - right_length),
+        (right_x - arm, top_y - right_length), (right_x - arm, top_y - arm),
+        (right_x - top_length, top_y - arm),
+    ]
+    polygon = bd.Face(bd.Wire.make_polygon([xyz(point) for point in corners], close=True))
+    return polygon.fillet_2d(ONROAD_ISLAND_6_CORNER_RADIUS_MM, polygon.vertices())
+
+
+def make_closed_island_wire(points):
+    """用每个节点的共线控制柄连接三次贝塞尔曲线，保持切线连续。"""
+    anchors = [bd.Vector(xyz(point)) for point in points]
+    previous = anchors[-1:] + anchors[:-1]
+    following = anchors[1:] + anchors[:1]
+    handles = []
+    for before, anchor, after in zip(previous, anchors, following):
+        span = min((anchor - before).length, (after - anchor).length) / 3
+        handles.append((after - before).normalized() * span)
+
+    return bd.Wire([
+        bd.Edge.make_bezier(start, start + outgoing, end - incoming, end)
+        for start, end, outgoing, incoming in zip(anchors, following, handles, handles[1:] + handles[:1])
+    ])
+
+
+def make_onroad_barrier_layout(site, lane_width):
+    """以岛和隔板的端点布置折返。坐标系原点位于旋转场地的左下角。"""
+    bounds = site.bounding_box()
+    east = bounds.max.X
+    east_endpoints = [vertex.Y for vertex in site.vertices() if abs(vertex.X - east) < 1e-6]
+    edge_spacing = lane_width + ONROAD_DIVIDER_STROKE_MM / 2
+    divider_spacing = lane_width + ONROAD_DIVIDER_STROKE_MM
+    west_end = lane_width
+    east_spine = east - edge_spacing
+    high_spine = bounds.max.Y - edge_spacing
+    low_spine = max(east_endpoints) - edge_spacing
+    bottom_spine = edge_spacing
+
+    step_x, middle_x, south_spur_x = 6200, 8150, 11900
+    upper_west_end, lower_west_end, middle_tip = 4100, 3160, 10000
+    lower_island_top = bottom_spine + 680
+    west_spur_y = lower_island_top + divider_spacing
+    west_cap_top = low_spine - divider_spacing
+    east_island_bottom = min(east_endpoints) + edge_spacing + 35
+    east_island_top = east_island_bottom + 600
+    east_island_left = east_spine - 1130
+    south_cap_left = middle_x + divider_spacing
+    south_cap_right = east_island_left - divider_spacing
+
+    islands = [
+        # 中央连通的四个岛。右下岛只在朝向场地缺口的一角切 400。
+        [(west_end, west_spur_y + divider_spacing), (upper_west_end, west_spur_y + divider_spacing),
+         (upper_west_end, high_spine), (west_end, high_spine)],
+        [(west_end, bottom_spine), (lower_west_end, bottom_spine),
+         (lower_west_end, lower_island_top), (west_end, lower_island_top)],
+        [(middle_x, bottom_spine), (middle_tip, bottom_spine),
+         (middle_tip, lower_island_top), (middle_x, lower_island_top)],
+        [(east_island_left, east_island_bottom), (east_spine - 400, east_island_bottom),
+         (east_spine, east_island_bottom + 400), (east_spine, east_island_top),
+         (east_island_left, east_island_top)],
+        # 从西边和南边伸入的两条隔板各接一个岛头。
+        [(5300, west_spur_y), (middle_x - divider_spacing, west_spur_y),
+         (middle_x - divider_spacing, west_cap_top), (5300, west_cap_top)],
+        [(south_cap_left, west_spur_y), (south_cap_right, west_spur_y),
+         (south_cap_right, west_cap_top), (south_cap_left, west_cap_top)],
+    ]
+    segments = [
+        ((upper_west_end, high_spine), (step_x, high_spine)),
+        ((step_x, high_spine), (step_x, low_spine)),
+        ((step_x, low_spine), (east_spine, low_spine)),
+        ((east_spine, low_spine), (east_spine, east_island_top)),
+        ((middle_x, low_spine), (middle_x, lower_island_top)),
+        ((middle_x, bottom_spine), (lower_west_end, bottom_spine)),
+        ((bounds.min.X, west_spur_y), (5300, west_spur_y)),
+        ((south_spur_x, bounds.min.Y), (south_spur_x, west_spur_y)),
+    ]
+    return islands, segments
+
+
+def make_onroad_plan_title(site, label):
+    bounds = site.bounding_box()
+    return make_region_labels(
+        (site,), 550, label, {site.label: (bounds.center().X, bounds.max.Y + 620)},
+        without_area=(site.label,),
+    )
+
+
+def make_onroad_centerline():
+    """沿图 1 的上直道、右侧连续折返、下直道及左侧 S 弯依次闭合。"""
+    # 坐标是倒圆前的切线交点。右下角加大半径，为柱旁凹口让位。
+    lower_right = (16100, 1250)
+    west_rise = (4800 + 250 * sqrt(3), 4500)
+    corners = [
+        (1000, 6200), (16100, 6200), lower_right,
+        (12700, 1250), (12700, 2875), (14400, 2875), (14400, 4500), (9300, 4500),
+        (9300, 2800), (11000, 2800), (11000, 1000), (1000, 1000),
+        (1000, 2650), (7600, 2650), (7600, 4500), west_rise, (4800, 4250), (1000, 4250),
+    ]
+    wire = bd.Wire.make_polygon([xyz(point) for point in corners], close=True)
+    large_corner = [vertex for vertex in wire.vertices() if vertex.distance_to(xyz(lower_right)) < 1e-6]
+    other_corners = [vertex for vertex in wire.vertices() if vertex.distance_to(xyz(lower_right)) >= 1e-6]
+    rounded = wire.fillet_2d(800, other_corners)
+    return rounded.fillet_2d(2100, large_corner)
+
+
+def make_onroad_curbs(centerline, half_width):
+    """沿每段中心线法向画出红白路缘，弯道标线沿用同心圆弧。"""
+    white, red = [], []
+    for edge in centerline.edges():
+        for side in (-1, 1):
+            outer = side * half_width
+            inner = side * (half_width - ONROAD_CURB_WIDTH_MM)
+            curb_length = onroad_parallel_edge(edge, outer, 0, 1).length
+            count = max(1, ceil(curb_length / ONROAD_CURB_SEGMENT_MM))
+            for index in range(count):
+                start, end = index / count, (index + 1) / count
+                rail = onroad_parallel_edge(edge, outer, start, end)
+                inset = onroad_parallel_edge(edge, inner, start, end)
+                ends = [bd.Edge.make_line(rail @ t, inset @ t) for t in (0, 1)]
+                strip = bd.Face(bd.Wire([rail, inset, *ends]))
+                (white if index % 2 else red).append(strip)
+
+    curbs = []
+    for name, color, faces in (("白色路缘", "#fffaf1", white), ("红色路缘", "#ea372f", red)):
+        curb = bd.Pos(Z=0.2) * bd.Compound(faces)
+        curb.label = name
+        curb.color = color
+        curbs.append(curb)
+    return curbs
+
+
+def onroad_parallel_edge(edge, offset, start, end):
+    """从直线或圆弧取一段等距的边线。"""
+    points = []
+    for t in (start, (start + end) / 2, end):
+        tangent = edge.tangent_at(t)
+        points.append(edge.position_at(t) + bd.Vector(-tangent.Y, tangent.X) * offset)
+    if edge.geom_type == bd.GeomType.LINE:
+        return bd.Edge.make_line(points[0], points[-1])
+    return bd.Edge.make_three_point_arc(*points)
+
+
+def make_onroad_start_grid(half_width, *, center_y=1000, color="#fffaf1", label="发车线"):
+    """在下直道画一道横跨净宽的棋盘格发车线。"""
+    rows = 10
+    cell = 2 * half_width / rows
+    faces = [
+        bd.Pos(3500 + (column + 0.5) * cell, center_y - half_width + (row + 0.5) * cell, 0.3) * (
+            bd.Face.make_rect(cell, cell)
+        )
+        for row in range(rows) for column in range(2) if (row + column) % 2 == 0
+    ]
+    grid = bd.Compound(faces, label=label)
+    grid.color = color
+    return grid
 
 
 def make_onroad_1_24(area_wire, columns):
